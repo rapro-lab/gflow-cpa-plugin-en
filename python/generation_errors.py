@@ -1,5 +1,6 @@
 """Public generation failures shared by JSON and streaming worker responses."""
 import json
+import re
 
 
 def generation_error(payload):
@@ -31,6 +32,18 @@ def generation_error(payload):
     elif any(marker in message for marker in ("Google Cookie expired", "Flow login expired", "gflow_session_expired")):
         code, status = "gflow_session_expired", 401
         message = "The GFlow Google session expired; re-sync the Cookie with the login assistant from a browser signed in to Flow. Changing the EasyCPA URL or key alone will not fix it."
+    else:
+        match = re.search(r"PUBLIC_ERROR_[A-Z0-9_]+", message)
+        if match:
+            from flow_adapter_2026 import classify_public_error
+            public_code = match.group(0)
+            norm_code, norm_msg, norm_status = classify_public_error(public_code, message)
+            code = norm_code
+            status = norm_status
+            if public_code not in norm_msg:
+                message = f"{norm_msg} [{public_code}]"
+            else:
+                message = norm_msg
     return {"message": message, "status_code": status,
             "type": error.get("type") or "generation_error", "code": code}
 

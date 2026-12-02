@@ -184,11 +184,11 @@ fn handle_register(req: &[u8]) -> Result<Vec<u8>, String> {
             "metadata": {
                 "Name": "GFlow",
                 "Version": env!("CARGO_PKG_VERSION"),
-                "Author": "daodeqing",
-                "Description": "Google Flow image/video generation, fixed project binding and multi-account pool management plugin",
-                "GitHubRepository": "https://github.com/daodeqing/cpa-plugin-GFlow",
-                "Logo": "https://raw.githubusercontent.com/daodeqing/cpa-plugin-GFlow/main/assets/logo.png",
-                "Homepage": "https://github.com/daodeqing/cpa-plugin-GFlow",
+                "Author": "rapro-lab",
+                "Description": "Enhanced Google Flow image/video generation (Omni 1.2 Flash 3-15s, Veo 3.1 Lite, frames/elements routing, 360p/720p/1080p, fixed project binding); based on daodeqing/cpa-plugin-GFlow",
+                "GitHubRepository": "https://github.com/rapro-lab/gflow-cpa-plugin-en",
+                "Logo": "https://raw.githubusercontent.com/rapro-lab/gflow-cpa-plugin-en/main/assets/logo.png",
+                "Homepage": "https://github.com/rapro-lab/gflow-cpa-plugin-en",
                 "License": "MIT",
                 "Tags": ["Model", "Video", "Image", "Google Flow", "Veo", "Nano Banana"],
                 "ConfigFields": [
@@ -246,10 +246,9 @@ fn handle_model_static(_req: &[u8]) -> Result<Vec<u8>, String> {
             ("gflow-nano-banana-pro", "Nano Banana Pro"),
             ("gflow-nano-banana-2-lite", "Nano Banana 2 Lite"),
             ("gflow-nano-banana-2.1", "Nano Banana 2.1"),
+            ("gflow-omni-1.2-flash", "Omni 1.2 Flash"),
             ("gflow-omni-1.1-flash", "Omni 1.1 Flash"),
             ("gflow-veo-3.1-lite", "Veo 3.1 - Lite"),
-            ("gflow-veo-3.1-fast", "Veo 3.1 - Fast"),
-            ("gflow-veo-3.1-quality", "Veo 3.1 - Quality"),
         ];
         for (id, desc) in defaults {
             models_list.push(serde_json::json!({
@@ -358,6 +357,23 @@ fn executor_body(request: &serde_json::Value) -> Result<serde_json::Value, Strin
                 return Err("Conflicting GFlow project binding fields".into());
             }
             body[field] = value.clone();
+        }
+    }
+    for field in [
+        "video_mode", "videoMode", "gflow_video_mode", "mode",
+        "resolution", "video_resolution", "videoResolution",
+        "duration", "durationSeconds", "duration_seconds", "seconds",
+        "aspectRatio", "aspect_ratio", "orientation", "aspect",
+        "imageSize", "image_size", "size", "quality",
+        "media_ids", "mediaIds", "reference_media_ids", "referenceMediaIds", "element_media_ids",
+        "start_media_id", "startMediaId", "end_media_id", "endMediaId",
+        "video_media_id", "project_id", "token_id",
+        "generationConfig", "generation_config", "extra_body", "extraBody",
+    ] {
+        if body.get(field).is_none() {
+            if let Some(value) = original.get(field) {
+                body[field] = value.clone();
+            }
         }
     }
     if let Some(model) = request.get("Model").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {

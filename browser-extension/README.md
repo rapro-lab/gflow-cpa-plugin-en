@@ -4,7 +4,7 @@ Syncs the Google Flow session of the current Chrome / Edge browser to the local 
 
 ## Install and use
 
-1. Download the [extension ZIP](https://github.com/daodeqing/cpa-plugin-GFlow/raw/main/downloads/GFlow-browser-extension.zip) and unzip it. Open `chrome://extensions/` (or `edge://extensions/` in Edge), enable Developer mode and load the unpacked extension.
+1. Download the [extension ZIP](https://github.com/rapro-lab/gflow-cpa-plugin-en/raw/main/downloads/GFlow-browser-extension.zip) and unzip it. Open `chrome://extensions/` (or `edge://extensions/` in Edge), enable Developer mode and load the unpacked extension.
 2. In EasyCPA, go to GFlow → Add account and click "Copy extension config", paste it into the assistant's quick import box, and enter the current Google email.
 3. Sign in to [Google Flow](https://flow.google.com/projects) in the same browser profile and click "Save and sync now".
 
@@ -27,4 +27,4 @@ Current version **1.3.4**. After overwriting the program files in the original e
 
 A failed sync shows a red message; "View sync log" shows the filtered error phase, RPC and status codes. "Cookie extracted" only means the read finished; sync success is shown only when Google verification passes and the account is saved.
 
-Source: [GFlow](https://github.com/daodeqing/cpa-plugin-GFlow/tree/main/browser-extension). The endpoint handling was informed by Flow2API; GFlow is an independent adaptation and does not imply official endorsement by Google or EasyCPA. Real account syncing is still being investigated, and real image and video generation has not yet been verified.
+Source: [GFlow](https://github.com/rapro-lab/gflow-cpa-plugin-en/tree/main/browser-extension). Based on [daodeqing/cpa-plugin-GFlow](https://github.com/daodeqing/cpa-plugin-GFlow) and [TheSmallHanCat/flow2api](https://github.com/TheSmallHanCat/flow2api); GFlow is an independent adaptation and does not imply official endorsement by Google or EasyCPA. Real account syncing and live Nano Banana image generation have been verified; live video generation is being validated for v0.2.0.

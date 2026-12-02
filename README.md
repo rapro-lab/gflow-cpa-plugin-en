@@ -2,7 +2,17 @@
 
 Use Google Flow image and video models on the same EasyCPA port (8317 by default).
 
-## CutFlow project and session binding (v0.1.12)
+> **Enhanced fork by [rapro-lab](https://github.com/rapro-lab/gflow-cpa-plugin-en)** — based on [daodeqing/cpa-plugin-GFlow](https://github.com/daodeqing/cpa-plugin-GFlow) and [TheSmallHanCat/flow2api](https://github.com/TheSmallHanCat/flow2api).
+
+## What is new in v0.2.0
+
+- **Omni 1.2 Flash (`gflow-omni-1.2-flash`)**: supports **3–15s** durations, **360p** and **720p** resolutions, and up to **10 reference elements** (`elements` mode), while keeping `gflow-omni-1.1-flash` (`4/6/8/10s`) and `gflow-veo-3.1-lite` (`4/6/8s`) available in the active catalog (6 core models total; `veo-3.1-fast` and `veo-3.1-quality` remain hidden compatibility aliases).
+- **Explicit `video_mode` routing**: pass `video_mode: "frames"` (1 start image or 2 start+end images; up to 10s on Omni 1.2) or `video_mode: "elements"` (up to 10 references on Omni 1.2, 3 on Veo 3.1 Lite 8s).
+- **Hidden upscalers + 360p→720p pipeline**: adds `gflow-upscale-360p-to-720p` (`omni_upsampler_360p`) alongside `gflow-upscale-1080p` and `gflow-upscale-4k`, with corrected Flow resolution proto mapping (`360p=4`, `720p=1`, `1080p=2`, `4K=3`).
+- **`mediaId` reuse & structured `gflow_media` output**: pass pre-uploaded `media_ids`, `start_media_id`, or `end_media_id` without re-uploading, reuse uploaded assets across safety retries, and read `gflow_media` metadata on completion.
+- **Granular safety diagnostics & live captcha reload**: surfaces exact `PUBLIC_ERROR_*` codes (distinguishing upload/sexual rejections from probabilistic output filters) and reloads captcha config immediately on `update_config`.
+
+## CutFlow project and session binding (v0.1.12+)
 
 Adds a `gflow-project-control` control endpoint that a regular generation API key can call. Creating and querying projects does not call image or video models and does not require the client to store the management key. A new CutFlow project can bind a real Google Flow project; sessions inside that project share a fixed account and project, and consecutive image edits pass the chosen reference image explicitly from the client. When an account is invalid or its tier does not match, GFlow never silently switches accounts or rotates projects. The control model should be hidden from image/video pickers; the seven media models are unchanged.
 
@@ -18,8 +28,8 @@ The EasyCPA embedded window blocks direct downloads and new-window navigation, s
 
 Afterwards you can sync with one click, or automatically every 60 minutes; automatic sync requires the browser to be running. Use a different browser profile for each Google account.
 
-- [Extension GitHub and install instructions](https://github.com/daodeqing/cpa-plugin-GFlow/tree/main/browser-extension)
-- [Download the GFlow login helper ZIP directly](https://github.com/daodeqing/cpa-plugin-GFlow/raw/refs/heads/main/downloads/GFlow-browser-extension.zip)
+- [Extension GitHub and install instructions](https://github.com/rapro-lab/gflow-cpa-plugin-en/tree/main/browser-extension)
+- [Download the GFlow login helper ZIP directly](https://github.com/rapro-lab/gflow-cpa-plugin-en/raw/refs/heads/main/downloads/GFlow-browser-extension.zip)
 
 ## When extension sync fails
 

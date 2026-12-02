@@ -10,9 +10,8 @@ CONTROL_MODEL = "gflow-project-control"
 CURRENT_BINDING = contextvars.ContextVar("gflow_project_binding", default=None)
 BASE_MODELS = [
     ("gflow-nano-banana-pro", "image"), ("gflow-nano-banana-2-lite", "image"),
-    ("gflow-nano-banana-2.1", "image"), ("gflow-omni-1.1-flash", "video"),
-    ("gflow-veo-3.1-lite", "video"), ("gflow-veo-3.1-fast", "video"),
-    ("gflow-veo-3.1-quality", "video"),
+    ("gflow-nano-banana-2.1", "image"), ("gflow-omni-1.2-flash", "video"),
+    ("gflow-omni-1.1-flash", "video"), ("gflow-veo-3.1-lite", "video"),
 ]
 
 
@@ -114,22 +113,43 @@ def model_capabilities(tokens=None):
     result = []
     for model, kind in BASE_MODELS:
         metadata = {
-            "id": model, "kind": kind, "maxReferences": 3,
+            "id": model, "kind": kind, "maxReferences": 10 if kind == "image" else 3,
             "aspects": ["1:1", "16:9", "9:16", "4:3", "3:4"] if kind == "image" else ["16:9", "9:16"],
             "imageSizes": sizes if kind == "image" else [],
             "durations": [],
         }
         if kind == "video":
-            durations = [4, 6, 8, 10] if "omni" in model else [4, 6, 8]
-            # Match model_adapter's reference branch and the current MODEL_CONFIG:
-            # Veo 4/6s uses I2V (2); Lite/Fast 8s uses R2V (3).
-            # Quality 8s is currently T2V and discards references, so forbid them.
-            if "omni" in model:
+            if "omni-1.2" in model:
+                durations = list(range(3, 16))
+                limits = {str(seconds): 10 for seconds in durations}
+                metadata.update(
+                    durations=durations,
+                    maxReferencesByDuration=limits,
+                    maxReferences=10,
+                    resolutions=["360p", "720p"],
+                    modes=["text", "frames", "elements"],
+                    maxFramesDuration=10,
+                )
+            elif "omni" in model:
+                durations = [4, 6, 8, 10]
                 limits = {str(seconds): 3 for seconds in durations}
+                metadata.update(
+                    durations=durations,
+                    maxReferencesByDuration=limits,
+                    maxReferences=3,
+                    resolutions=["720p"],
+                    modes=["text", "elements"],
+                )
             else:
-                limits = {"4": 2, "6": 2, "8": 0 if "quality" in model else 3}
-            metadata.update(durations=durations, maxReferencesByDuration=limits,
-                            maxReferences=min(limits.values()))
+                durations = [4, 6, 8]
+                limits = {"4": 2, "6": 2, "8": 3}
+                metadata.update(
+                    durations=durations,
+                    maxReferencesByDuration=limits,
+                    maxReferences=min(limits.values()),
+                    resolutions=["720p"],
+                    modes=["text", "frames", "elements"],
+                )
         result.append(metadata)
     return result
 

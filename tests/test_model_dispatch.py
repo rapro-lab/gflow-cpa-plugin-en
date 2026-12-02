@@ -32,19 +32,18 @@ class DummyGeminiRequest:
 
 
 class TestGFlowModelDispatch(unittest.TestCase):
-    def test_catalog_strictly_seven_models(self):
-        """Verify client catalog contains strictly the 7 core models."""
+    def test_catalog_strictly_six_active_models(self):
+        """Verify client catalog contains the 6 active core models (3 image + 3 video)."""
         catalog = get_gflow_model_catalog()
-        self.assertEqual(len(catalog), 7, f"Expected 7 models, got {len(catalog)}")
+        self.assertEqual(len(catalog), 6, f"Expected 6 models, got {len(catalog)}")
         
         expected_ids = {
             "gflow-nano-banana-pro",
             "gflow-nano-banana-2-lite",
             "gflow-nano-banana-2.1",
+            "gflow-omni-1.2-flash",
             "gflow-omni-1.1-flash",
             "gflow-veo-3.1-lite",
-            "gflow-veo-3.1-fast",
-            "gflow-veo-3.1-quality",
         }
         actual_ids = {m["id"] for m in catalog}
         self.assertEqual(actual_ids, expected_ids)
@@ -52,7 +51,7 @@ class TestGFlowModelDispatch(unittest.TestCase):
         image_models = [m for m in catalog if m["type"] == "image"]
         video_models = [m for m in catalog if m["type"] == "video"]
         self.assertEqual(len(image_models), 3)
-        self.assertEqual(len(video_models), 4)
+        self.assertEqual(len(video_models), 3)
 
     def test_image_auto_dispatch_all_ratios_and_resolutions(self):
         """Verify 3 image bases x 5 ratios x 3 resolutions = 45 combinations auto-dispatch."""

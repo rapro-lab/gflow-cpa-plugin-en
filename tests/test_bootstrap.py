@@ -113,7 +113,7 @@ class BootstrapTest(unittest.TestCase):
         payload = json.loads(base64.b64decode(receipt["Payload"]))
         control = json.loads(payload["choices"][0]["message"]["content"])
         self.assertTrue(control["projectBinding"])
-        self.assertEqual(len(control["models"]), 7)
+        self.assertEqual(len(control["models"]), 6)
         self.assertNotIn("synthetic-management-key", json.dumps(control))
 
     def test_management_method_is_checked_before_starting_backend(self):

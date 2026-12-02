@@ -7,9 +7,19 @@ from src.core.model_resolver import (
     resolve_model_name as _resolve_upstream_model,
 )
 from src.core.logger import debug_logger
+from src.services.generation_handler import MODEL_CONFIG
+from flow_adapter_2026 import (
+    OMNI_12_MAX_DURATION,
+    OMNI_12_MIN_DURATION,
+    normalize_video_mode,
+    normalize_video_resolution,
+    register_modern_models,
+)
+
+register_modern_models(MODEL_CONFIG)
 
 VIDEO_MODERN_BASES = {
-    "veo-3.1-fast", "veo-3.1-lite", "veo-3.1-quality", "omni-1.1-flash",
+    "omni-1.2-flash", "omni-1.1-flash", "veo-3.1-fast", "veo-3.1-lite", "veo-3.1-quality",
 }
 
 def _normalize_duration(value: Any) -> Optional[int]:
@@ -176,10 +186,58 @@ def normalize_model_alias(m: str) -> str:
             m = m.replace(r_num, r_name)
     return m
 
+
+def _extract_explicit_video_mode_and_res(request, raw_model: str) -> Tuple[Optional[str], Optional[str]]:
+    res = None
+    mode = None
+    if request is not None:
+        for obj in (
+            request,
+            getattr(request, "generationConfig", None),
+            getattr(request, "__pydantic_extra__", None) or {},
+        ):
+            if obj is None:
+                continue
+            getter = (lambda k: obj.get(k)) if isinstance(obj, dict) else (lambda k: getattr(obj, k, None))
+            if mode is None:
+                for key in ("video_mode", "videoMode", "gflow_video_mode", "mode"):
+                    val = getter(key)
+                    if val is not None:
+                        mode = normalize_video_mode(val)
+                        break
+            if res is None:
+                for key in ("resolution", "video_resolution", "videoResolution"):
+                    val = getter(key)
+                    if val is not None:
+                        res = normalize_video_resolution(val, raw_model)
+                        break
+            extra_body = getter("extra_body") or getter("extraBody")
+            if isinstance(extra_body, dict):
+                if mode is None:
+                    for key in ("video_mode", "videoMode", "gflow_video_mode", "mode"):
+                        if extra_body.get(key) is not None:
+                            mode = normalize_video_mode(extra_body.get(key))
+                            break
+                if res is None:
+                    for key in ("resolution", "video_resolution", "videoResolution"):
+                        if extra_body.get(key) is not None:
+                            res = normalize_video_resolution(extra_body.get(key), raw_model)
+                            break
+    if res is None:
+        res = normalize_video_resolution(None, raw_model)
+    return mode, res
+
+
 def resolve_model_name(model: str, request=None, model_config=None, images=None) -> str:
     """先转换插件别名；图片和标准模型交由原版解析，保留视频秒数/参考图映射。"""
+    raw_model = model
     model = normalize_model_alias(model)
-    if model in VIDEO_MODERN_BASES:
+    video_mode, explicit_res = _extract_explicit_video_mode_and_res(request, raw_model)
+
+    # Allow bare omni-1.2-flash-360p alias to auto-dispatch just like omni-1.2-flash.
+    base_model = "omni-1.2-flash" if model == "omni-1.2-flash-360p" else model
+
+    if base_model in VIDEO_MODERN_BASES:
         aspect_ratio, duration = (
             _extract_video_params(request) if request else (None, None)
         )
@@ -190,29 +248,33 @@ def resolve_model_name(model: str, request=None, model_config=None, images=None)
         if not aspect_ratio or aspect_ratio not in ("landscape", "portrait"):
             aspect_ratio = "landscape"
 
-        if model == "omni-1.1-flash":
+        if base_model == "omni-1.2-flash":
+            if duration is None:
+                duration = 8
+            duration = max(OMNI_12_MIN_DURATION, min(OMNI_12_MAX_DURATION, int(duration)))
+            res_suffix = "-360p" if explicit_res == "360p" else ""
+            resolved = f"omni-1.2-flash-{duration}s-{aspect_ratio}{res_suffix}"
+        elif base_model == "omni-1.1-flash":
             allowed_durations = [4, 6, 8, 10]
             duration = min(allowed_durations, key=lambda x: abs(x - duration)) if duration else 8
+            resolved = f"omni-1.1-flash-{duration}s-{aspect_ratio}"
         else:
             allowed_durations = [4, 6, 8]
             duration = min(allowed_durations, key=lambda x: abs(x - duration)) if duration else 8
-
-        has_images = bool(images)
-        if has_images:
-            if model == "omni-1.1-flash":
-                resolved = f"omni-1.1-flash-{duration}s-{aspect_ratio}"
-            elif model == "veo-3.1-quality":
-                resolved = f"veo-3.1-quality-i2v-{duration}s-{aspect_ratio}" if duration in (4, 6) else f"veo-3.1-quality-8s-{aspect_ratio}"
+            has_images = bool(images)
+            if has_images and video_mode is None:
+                if base_model == "veo-3.1-quality":
+                    resolved = f"veo-3.1-quality-i2v-{duration}s-{aspect_ratio}" if duration in (4, 6) else f"veo-3.1-quality-8s-{aspect_ratio}"
+                else:
+                    family = "fast" if "fast" in base_model else "lite"
+                    resolved = f"veo-3.1-{family}-i2v-{duration}s-{aspect_ratio}" if duration in (4, 6) else f"veo-3.1-{family}-r2v-8s-{aspect_ratio}"
             else:
-                family = "fast" if "fast" in model else "lite"
-                resolved = f"veo-3.1-{family}-i2v-{duration}s-{aspect_ratio}" if duration in (4, 6) else f"veo-3.1-{family}-r2v-8s-{aspect_ratio}"
-        else:
-            resolved = f"{model}-{duration}s-{aspect_ratio}"
+                resolved = f"{base_model}-{duration}s-{aspect_ratio}"
 
         if model_config and resolved in model_config:
             debug_logger.log_info(
                 f"[MODEL_RESOLVER] video model auto-mapped: {model} -> {resolved} "
-                f"(duration={duration}s, aspect={aspect_ratio}, has_images={has_images})"
+                f"(duration={duration}s, aspect={aspect_ratio}, res={explicit_res or '720p'}, mode={video_mode or 'auto'})"
             )
             return resolved
 

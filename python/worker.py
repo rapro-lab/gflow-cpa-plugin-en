@@ -48,19 +48,18 @@ if os.name == "nt":
 
 
 def get_gflow_model_catalog() -> List[Dict[str, Any]]:
-    """返回供 EasyCPA 与客户端模型选择器展示的核心模型列表（严格限制为 7 个）。
+    """返回供 EasyCPA 与客户端模型选择器展示的核心模型列表（6 个活跃模型）。
 
-    包括 3 个核心图片模型与 4 个核心视频模型。
-    客户端选择这 7 个模型时，后台会根据比例/画质/时长自动调配底层笛卡尔积变体。
+    包括 3 个图片模型与 3 个视频模型（Omni 1.2 Flash、Omni 1.1 Flash 与 Veo 3.1 Lite）。
+    upscale 与历史别名保留在后端路由中，不在选择器暴露。
     """
     base_models = [
         ("gflow-nano-banana-pro", "nano-banana-pro", "image", "Nano Banana Pro", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
         ("gflow-nano-banana-2-lite", "nano-banana-2-lite", "image", "Nano Banana 2 Lite", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
         ("gflow-nano-banana-2.1", "nano-banana-2.1", "image", "Nano Banana 2.1", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
-        ("gflow-omni-1.1-flash", "omni-1.1-flash", "video", "Omni 1.1 Flash", "Google Flow core video model - supports 4s/6s/8s/10s durations with automatic landscape/portrait mapping"),
-        ("gflow-veo-3.1-lite", "veo-3.1-lite", "video", "Veo 3.1 - Lite", "Google Flow core video model - supports 4s/6s/8s durations with automatic landscape/portrait mapping"),
-        ("gflow-veo-3.1-fast", "veo-3.1-fast", "video", "Veo 3.1 - Fast", "Google Flow core video model - supports 4s/6s/8s durations with automatic landscape/portrait mapping"),
-        ("gflow-veo-3.1-quality", "veo-3.1-quality", "video", "Veo 3.1 - Quality", "Google Flow core video model - supports 4s/6s/8s durations with automatic landscape/portrait mapping"),
+        ("gflow-omni-1.2-flash", "omni-1.2-flash", "video", "Omni 1.2 Flash", "Google Flow video model - supports 3s-15s durations, 360p/720p, frames (start/end) and up to 10 reference elements"),
+        ("gflow-omni-1.1-flash", "omni-1.1-flash", "video", "Omni 1.1 Flash", "Google Flow legacy video model (until Dec 5) - supports 4s/6s/8s/10s durations with automatic landscape/portrait mapping"),
+        ("gflow-veo-3.1-lite", "veo-3.1-lite", "video", "Veo 3.1 - Lite", "Google Flow video model - supports 4s/6s/8s durations with frames and elements routing"),
     ]
     models = []
     for mid, orig_id, mtype, dname, desc in base_models:
@@ -134,7 +133,9 @@ class GFlowService:
 
         self.proxy_manager = ProxyManager(self.db)
         from browser_diagnostics import BrowserDiagnosticFlowMixin
-        class PluginFlowClient(BrowserDiagnosticFlowMixin, FlowClient):
+        from flow_adapter_2026 import Flow2026ClientMixin, Flow2026HandlerMixin, register_modern_models
+        register_modern_models(GenerationHandler_module := __import__("src.services.generation_handler", fromlist=["MODEL_CONFIG"]).MODEL_CONFIG)
+        class PluginFlowClient(Flow2026ClientMixin, BrowserDiagnosticFlowMixin, FlowClient):
             pass
         self.flow_client = PluginFlowClient(self.proxy_manager, self.db)
         # 保留 flow2api 自身的分步骤超时；整项任务由 GenerationManager 截止和取消。
@@ -144,7 +145,7 @@ class GFlowService:
         self.token_manager = TokenManager(PoolDatabase(self.db), self.flow_client)
         self.concurrency_manager = ConcurrencyManager()
         self.load_balancer = LoadBalancer(self.token_manager, self.concurrency_manager)
-        class PluginGenerationHandler(GenerationProgressMixin, GenerationHandler):
+        class PluginGenerationHandler(Flow2026HandlerMixin, GenerationProgressMixin, GenerationHandler):
             pass
 
         self.generation_handler = PluginGenerationHandler(
@@ -382,6 +383,7 @@ class GFlowService:
                 twocaptcha_api_key=c.get("twocaptcha_api_key"),
                 capsolver_api_key=c.get("capsolver_api_key"),
             )
+            await self.db.reload_config_to_memory()
         if "proxy" in params:
             p = params["proxy"]
             await self.proxy_manager.update_proxy_config(
@@ -702,6 +704,34 @@ class GFlowService:
             self.send_line({"id": req_id, "stream": True, "chunk": "data: [DONE]\n\n"})
         self.send_line({"id": req_id, "done": True, "result": response})
 
+    @staticmethod
+    def _build_gflow_media_envelope(req_opts: Dict[str, Any]) -> Dict[str, Any]:
+        info = dict(req_opts.get("last_media") or {})
+        if req_opts.get("effective_video_mode"):
+            info["video_mode"] = req_opts["effective_video_mode"]
+        if req_opts.get("active_resolution"):
+            info["resolution"] = req_opts["active_resolution"]
+        return info
+
+    @classmethod
+    def _attach_gflow_media_to_sse(cls, chunk: str, req_opts: Dict[str, Any]) -> str:
+        if not req_opts.get("last_media") or not isinstance(chunk, str) or not chunk.startswith("data: "):
+            return chunk
+        body = chunk[6:].strip()
+        if not body or body == "[DONE]":
+            return chunk
+        try:
+            parsed = json.loads(body)
+        except (ValueError, TypeError):
+            return chunk
+        choices = parsed.get("choices") if isinstance(parsed, dict) else None
+        if not isinstance(choices, list) or not choices:
+            return chunk
+        if choices[0].get("finish_reason") != "stop":
+            return chunk
+        parsed["gflow_media"] = cls._build_gflow_media_envelope(req_opts)
+        return "data: " + json.dumps(parsed, ensure_ascii=False) + "\n\n"
+
     async def _handle_chat_completion(self, req_id: str, params: Dict[str, Any]):
         await self.initialize()
         from model_adapter import normalize_model_alias, resolve_model_name
@@ -721,6 +751,7 @@ class GFlowService:
             actual_model = model_raw
 
         upscale_spec = {
+            "upscale-360p-to-720p": ("VIDEO_RESOLUTION_720P", "omni_upsampler_360p"),
             "upscale-1080p": ("VIDEO_RESOLUTION_1080P", "veo_3_1_upsampler_1080p"),
             "upscale-4k": ("VIDEO_RESOLUTION_4K", "veo_3_1_upsampler_4k"),
             "upscale-1080p-nokey": ("VIDEO_RESOLUTION_1080P", ""),
@@ -747,61 +778,77 @@ class GFlowService:
         base_url_override = "/v0/management/plugins/gflow/api"
 
         try:
-            req_obj = ChatCompletionRequest(**params_clean)
-            normalized = await _normalize_openai_request(req_obj)
-            normalized.model = resolve_model_name(
-                actual_model, request=req_obj, model_config=MODEL_CONFIG,
-                images=normalized.images,
-            )
+            from flow_adapter_2026 import request_options_scope
+            with request_options_scope(params) as req_opts:
+                req_obj = ChatCompletionRequest(**params_clean)
+                normalized = await _normalize_openai_request(req_obj)
+                normalized.model = resolve_model_name(
+                    actual_model, request=req_obj, model_config=MODEL_CONFIG,
+                    images=normalized.images,
+                )
 
-            if is_stream:
-                async for chunk in _iterate_openai_stream(normalized, base_url_override):
-                    from generation_errors import generation_error
-                    error = generation_error(chunk)
-                    if error:
-                        from browser_diagnostics import diagnose_browser_error
-                        error = diagnose_browser_error(error)
-                        # Send failure through the native executor error channel.
-                        # An error inside a normal SSE chunk is counted as success by the host.
-                        self.send_line({"id": req_id, "done": True, "error": error})
-                        return
-                    from media_response import inline_cached_images
-                    chunk = inline_cached_images(chunk, self.tmp_dir)
+                if is_stream:
+                    async for chunk in _iterate_openai_stream(normalized, base_url_override):
+                        from generation_errors import generation_error
+                        error = generation_error(chunk)
+                        if error:
+                            from browser_diagnostics import diagnose_browser_error
+                            error = diagnose_browser_error(error)
+                            # Send failure through the native executor error channel.
+                            # An error inside a normal SSE chunk is counted as success by the host.
+                            self.send_line({"id": req_id, "done": True, "error": error})
+                            return
+                        from media_response import inline_cached_images
+                        chunk = inline_cached_images(chunk, self.tmp_dir)
+                        chunk = self._attach_gflow_media_to_sse(chunk, req_opts)
+                        self.send_line({
+                            "id": req_id,
+                            "stream": True,
+                            "chunk": chunk,
+                        })
                     self.send_line({
                         "id": req_id,
                         "stream": True,
-                        "chunk": chunk,
+                        "done": True,
                     })
-                self.send_line({
-                    "id": req_id,
-                    "stream": True,
-                    "done": True,
-                })
-            else:
-                raw_chunk = await _collect_non_stream_result(
-                    normalized.model,
-                    normalized.prompt,
-                    normalized.images,
-                    base_url_override=base_url_override,
-                    video_media_id=normalized.video_media_id,
-                )
-                payload = _parse_handler_result(raw_chunk)
-                from generation_errors import generation_error
-                error = generation_error(payload)
-                if error:
-                    from browser_diagnostics import diagnose_browser_error
-                    error = diagnose_browser_error(error)
-                    self.send_line({"id": req_id, "done": True, "error": error})
-                    return
-                from media_response import inline_cached_images
-                payload = inline_cached_images(payload, self.tmp_dir)
-                self.send_line({
-                    "id": req_id,
-                    "done": True,
-                    "result": payload,
-                })
+                else:
+                    raw_chunk = await _collect_non_stream_result(
+                        normalized.model,
+                        normalized.prompt,
+                        normalized.images,
+                        base_url_override=base_url_override,
+                        video_media_id=normalized.video_media_id,
+                    )
+                    payload = _parse_handler_result(raw_chunk)
+                    from generation_errors import generation_error
+                    error = generation_error(payload)
+                    if error:
+                        from browser_diagnostics import diagnose_browser_error
+                        error = diagnose_browser_error(error)
+                        self.send_line({"id": req_id, "done": True, "error": error})
+                        return
+                    from media_response import inline_cached_images
+                    payload = inline_cached_images(payload, self.tmp_dir)
+                    if isinstance(payload, dict) and req_opts.get("last_media"):
+                        payload["gflow_media"] = self._build_gflow_media_envelope(req_opts)
+                    self.send_line({
+                        "id": req_id,
+                        "done": True,
+                        "result": payload,
+                    })
         except ProjectControlError:
             raise
+        except ValueError as e:
+            self.send_line({
+                "id": req_id,
+                "done": True,
+                "error": {
+                    "message": str(e),
+                    "type": "invalid_request_error",
+                    "code": "invalid_request",
+                    "status_code": 400,
+                }
+            })
         except Exception as e:
             tb = traceback.format_exc()
             sys.stderr.write(f"[GFlowService] Generation error: {tb}\n")

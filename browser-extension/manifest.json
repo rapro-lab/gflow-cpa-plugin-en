@@ -37,7 +37,7 @@
     "48": "icon48.png",
     "128": "icon128.png"
   },
-  "homepage_url": "https://github.com/daodeqing/cpa-plugin-GFlow/tree/main/browser-extension",
+  "homepage_url": "https://github.com/rapro-lab/gflow-cpa-plugin-en/tree/main/browser-extension",
   "content_scripts": [
     {
       "matches": [

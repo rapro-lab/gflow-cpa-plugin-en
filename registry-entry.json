@@ -1,10 +1,10 @@
 {
   "id": "gflow",
-  "name": "GFlow (Google Flow & Veo 模型接入)",
-  "description": "Google Flow 图片与视频生成、CutFlow 固定项目与账号绑定、普通 API Key 项目控制及账号池管理。 / Google Flow media generation with fixed CutFlow projects and account pool management.",
-  "author": "daodeqing",
-  "repository": "https://github.com/daodeqing/cpa-plugin-GFlow",
-  "homepage": "https://github.com/daodeqing/cpa-plugin-GFlow",
+  "name": "GFlow (Google Flow Omni 1.2, Veo 3.1 Lite & Nano Banana)",
+  "description": "Enhanced Google Flow media generation plugin (Omni 1.2 Flash 3-15s, 360p/720p/1080p, explicit frames vs elements routing, mediaId reuse, fixed CutFlow projects). Based on daodeqing/cpa-plugin-GFlow.",
+  "author": "rapro-lab",
+  "repository": "https://github.com/rapro-lab/gflow-cpa-plugin-en",
+  "homepage": "https://github.com/rapro-lab/gflow-cpa-plugin-en",
   "license": "MIT",
   "tags": [
     "Model",

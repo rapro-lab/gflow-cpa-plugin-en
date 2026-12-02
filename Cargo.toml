@@ -1,11 +1,11 @@
 [package]
-name = "cpa-plugin-gflow"
-version = "0.1.21"
+name = "gflow-cpa-plugin-en"
+version = "0.2.0"
 edition = "2021"
-authors = ["daodeqing"]
+authors = ["rapro-lab"]
 license = "MIT"
-description = "Google Flow media generation, fixed project binding and account pool plugin for EasyCLIProxyAPI"
-repository = "https://github.com/daodeqing/cpa-plugin-GFlow"
+description = "Enhanced Google Flow media generation plugin for EasyCLIProxyAPI (Omni 1.2 Flash 3-15s, Veo 3.1 Lite, frames/elements routing, 360p/720p/1080p); based on daodeqing/cpa-plugin-GFlow"
+repository = "https://github.com/rapro-lab/gflow-cpa-plugin-en"
 
 [lib]
 name = "gflow"

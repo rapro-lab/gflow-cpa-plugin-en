@@ -68,9 +68,11 @@ class ControlProtocolTest(unittest.TestCase):
         payload = {"version":1, "instanceId":"synthetic"}
         self.assertEqual(json.loads(completion(payload)["choices"][0]["message"]["content"]), payload)
         models = model_capabilities([SimpleNamespace(user_paygate_tier="PAYGATE_TIER_TWO")])
-        self.assertEqual(len(models), 7)
+        self.assertEqual(len(models), 6)
         self.assertEqual(models[0]["imageSizes"], ["1K", "2K", "4K"])
-        self.assertEqual(models[3]["durations"], [4, 6, 8, 10])
+        self.assertEqual(models[3]["id"], "gflow-omni-1.2-flash")
+        self.assertEqual(models[3]["durations"], list(range(3, 16)))
+        self.assertEqual(models[4]["durations"], [4, 6, 8, 10])
         pro_models = model_capabilities([SimpleNamespace(user_paygate_tier="PAYGATE_TIER_ONE")])
         self.assertEqual(pro_models[0]["imageSizes"], ["1K", "2K"])
         self.assertEqual(model_capabilities()[0]["imageSizes"], ["1K"])
@@ -80,10 +82,9 @@ class ControlProtocolTest(unittest.TestCase):
         from src.services.generation_handler import MODEL_CONFIG
         models = {model["id"]: model for model in model_capabilities()}
         expected = {
+            "gflow-omni-1.2-flash": {str(s): 10 for s in range(3, 16)},
             "gflow-omni-1.1-flash": {"4": 3, "6": 3, "8": 3, "10": 3},
             "gflow-veo-3.1-lite": {"4": 2, "6": 2, "8": 3},
-            "gflow-veo-3.1-fast": {"4": 2, "6": 2, "8": 3},
-            "gflow-veo-3.1-quality": {"4": 2, "6": 2, "8": 0},
         }
         for model_id, limits in expected.items():
             metadata = models[model_id]
@@ -103,7 +104,7 @@ class ControlProtocolTest(unittest.TestCase):
         for model in models.values():
             if model["kind"] == "image":
                 self.assertNotIn("maxReferencesByDuration", model)
-                self.assertEqual(model["maxReferences"], 3)
+                self.assertEqual(model["maxReferences"], 10)
 
 
 class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
@@ -141,7 +142,7 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
         result = await self.control.handle(request("capabilities"))
         self.assertTrue(result["projectBinding"])
         self.assertEqual(result["capabilities"], {"projectBinding":True})
-        self.assertEqual(len(result["models"]), 7)
+        self.assertEqual(len(result["models"]), 6)
         self.balancer.select_token.assert_not_awaited()
         self.service.flow_client.create_project.assert_not_awaited()
 
