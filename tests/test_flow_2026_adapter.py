@@ -212,6 +212,39 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("PUBLIC_ERROR_UNSAFE_GENERATION", str(ctx.exception))
 
+    async def test_persistent_upload_cache_and_mixed_frame_media_ids(self):
+        import tempfile
+        from src.core.database import Database
+
+        with tempfile.TemporaryDirectory() as td:
+            db = Database(Path(td) / "flow_test.db")
+            await db.init_db()
+            client = DummyClient(None, db=db)
+
+            with patch.object(FlowClient, "upload_image", AsyncMock(return_value="mid-persisted-1")) as upstream_upload:
+                with request_options_scope({"video_mode": "frames"}) as opts1:
+                    first = await client.upload_image(
+                        "at", b"same-dress-bytes", "VIDEO_ASPECT_RATIO_PORTRAIT", project_id="proj-1", token_id=7
+                    )
+                    self.assertEqual(first, "mid-persisted-1")
+                    self.assertEqual(opts1["uploaded_media"][0]["reused"], False)
+
+                with request_options_scope({"video_mode": "frames"}) as opts2:
+                    second = await client.upload_image(
+                        "at", b"same-dress-bytes", "IMAGE_ASPECT_RATIO_PORTRAIT", project_id="proj-1", token_id=7
+                    )
+                    self.assertEqual(second, "mid-persisted-1")
+                    self.assertEqual(opts2["uploaded_media"][0]["reused"], True)
+                    upstream_upload.assert_awaited_once()
+
+        handler = DummyHandler.__new__(DummyHandler)
+        base_cfg = MODEL_CONFIG["omni-1.2-flash-8s-portrait"]
+        with request_options_scope({"video_mode": "frames", "end_media_id": "cached-end"}) as opts:
+            cfg, imgs, err = handler._prepare_video_config_and_images(base_cfg, [b"fresh-start"], opts)
+            self.assertIsNone(err)
+            self.assertEqual(cfg["model_key"], "macaron_cookie_i2v_fl_8s")
+            self.assertEqual(imgs, [b"fresh-start", b"__GFLOW_MEDIA_ID__:cached-end"])
+
 
 if __name__ == "__main__":
     unittest.main()

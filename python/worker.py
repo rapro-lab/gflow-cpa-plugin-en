@@ -711,11 +711,14 @@ class GFlowService:
             info["video_mode"] = req_opts["effective_video_mode"]
         if req_opts.get("active_resolution"):
             info["resolution"] = req_opts["active_resolution"]
+        if req_opts.get("uploaded_media"):
+            info["uploaded_media"] = list(req_opts["uploaded_media"])
         return info
 
     @classmethod
     def _attach_gflow_media_to_sse(cls, chunk: str, req_opts: Dict[str, Any]) -> str:
-        if not req_opts.get("last_media") or not isinstance(chunk, str) or not chunk.startswith("data: "):
+        has_meta = bool(req_opts.get("last_media") or req_opts.get("uploaded_media"))
+        if not has_meta or not isinstance(chunk, str) or not chunk.startswith("data: "):
             return chunk
         body = chunk[6:].strip()
         if not body or body == "[DONE]":
@@ -729,7 +732,13 @@ class GFlowService:
             return chunk
         if choices[0].get("finish_reason") != "stop":
             return chunk
-        parsed["gflow_media"] = cls._build_gflow_media_envelope(req_opts)
+        envelope = cls._build_gflow_media_envelope(req_opts)
+        parsed["gflow_media"] = envelope
+        if envelope.get("uploaded_media") and isinstance(choices[0].get("delta"), dict):
+            delta = choices[0]["delta"]
+            existing_content = str(delta.get("content") or "")
+            marker = json.dumps(envelope["uploaded_media"], ensure_ascii=False)
+            delta["content"] = f"{existing_content}\n<!-- gflow_uploaded_media:{marker} -->"
         return "data: " + json.dumps(parsed, ensure_ascii=False) + "\n\n"
 
     async def _handle_chat_completion(self, req_id: str, params: Dict[str, Any]):
@@ -829,7 +838,7 @@ class GFlowService:
                         return
                     from media_response import inline_cached_images
                     payload = inline_cached_images(payload, self.tmp_dir)
-                    if isinstance(payload, dict) and req_opts.get("last_media"):
+                    if isinstance(payload, dict) and (req_opts.get("last_media") or req_opts.get("uploaded_media")):
                         payload["gflow_media"] = self._build_gflow_media_envelope(req_opts)
                     self.send_line({
                         "id": req_id,

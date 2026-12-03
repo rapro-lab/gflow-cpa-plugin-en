@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -248,6 +249,7 @@ def extract_request_options(params: Dict[str, Any]) -> Dict[str, Any]:
         "end_media_id": end_media_id,
         "media_ids": media_ids,
         "upload_cache": {},
+        "uploaded_media": [],
         "last_media": None,
         "effective_video_mode": None,
     }
@@ -484,6 +486,100 @@ class Flow2026ClientMixin:
 
         return rpc_id, argument
 
+    @staticmethod
+    def _normalize_upload_aspect(aspect_ratio: Optional[str]) -> str:
+        raw = str(aspect_ratio or "").strip()
+        if raw.startswith("VIDEO_"):
+            return "IMAGE_" + raw[len("VIDEO_"):]
+        return raw
+
+    async def _ensure_upload_cache_table(self) -> Optional[Any]:
+        db = getattr(self, "db", None)
+        if db is None or not hasattr(db, "_connect"):
+            return None
+        if not getattr(self, "_upload_cache_table_ready", False):
+            async with db._connect(write=True) as conn:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS gflow_uploaded_media_cache (
+                        sha256 TEXT NOT NULL,
+                        aspect_ratio TEXT NOT NULL,
+                        project_id TEXT NOT NULL,
+                        token_id INTEGER NOT NULL,
+                        media_id TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        PRIMARY KEY (sha256, aspect_ratio, project_id, token_id)
+                    )
+                    """
+                )
+                await conn.commit()
+            self._upload_cache_table_ready = True
+        return db
+
+    async def _lookup_persistent_upload(
+        self, digest: str, aspect_key: str, project_key: str, token_key: int
+    ) -> Optional[str]:
+        if not project_key:
+            return None
+        try:
+            db = await self._ensure_upload_cache_table()
+            if db is None:
+                return None
+            async with db._connect() as conn:
+                cur = await conn.execute(
+                    """
+                    SELECT media_id FROM gflow_uploaded_media_cache
+                    WHERE sha256 = ? AND aspect_ratio = ? AND project_id = ? AND token_id = ?
+                    """,
+                    (digest, aspect_key, project_key, token_key),
+                )
+                row = await cur.fetchone()
+                return str(row[0]).strip() if row and row[0] else None
+        except Exception:
+            return None
+
+    async def _save_persistent_upload(
+        self, digest: str, aspect_key: str, project_key: str, token_key: int, media_id: str
+    ) -> None:
+        if not project_key or not media_id:
+            return
+        try:
+            db = await self._ensure_upload_cache_table()
+            if db is None:
+                return
+            async with db._connect(write=True) as conn:
+                await conn.execute(
+                    """
+                    INSERT OR REPLACE INTO gflow_uploaded_media_cache
+                        (sha256, aspect_ratio, project_id, token_id, media_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (digest, aspect_key, project_key, token_key, media_id, time.time()),
+                )
+                await conn.commit()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _record_uploaded_media(
+        opts: Optional[Dict[str, Any]],
+        *,
+        media_id: str,
+        project_id: str,
+        sha256: Optional[str] = None,
+        reused: bool = False,
+    ) -> None:
+        if opts is None or not media_id:
+            return
+        entry: Dict[str, Any] = {
+            "media_id": media_id,
+            "project_id": project_id,
+            "reused": reused,
+        }
+        if sha256:
+            entry["sha256"] = sha256
+        opts.setdefault("uploaded_media", []).append(entry)
+
     async def upload_image(
         self,
         at: str,
@@ -493,17 +589,37 @@ class Flow2026ClientMixin:
         token_id: Optional[int] = None,
         google_cookies: Optional[str] = None,
     ) -> str:
-        if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes).startswith(_SENTINEL_PREFIX):
-            return bytes(image_bytes)[len(_SENTINEL_PREFIX):].decode("utf-8")
-
         opts = CURRENT_REQUEST_OPTIONS.get()
+        project_key = str(project_id or "").strip()
+        token_key = int(token_id or 0)
+        aspect_key = self._normalize_upload_aspect(aspect_ratio)
+
+        if isinstance(image_bytes, (bytes, bytearray)) and bytes(image_bytes).startswith(_SENTINEL_PREFIX):
+            mid = bytes(image_bytes)[len(_SENTINEL_PREFIX):].decode("utf-8")
+            self._record_uploaded_media(opts, media_id=mid, project_id=project_key, reused=True)
+            return mid
+
+        digest = None
         cache_key = None
-        if opts is not None and isinstance(image_bytes, (bytes, bytearray)):
+        if isinstance(image_bytes, (bytes, bytearray)):
             digest = hashlib.sha256(bytes(image_bytes)).hexdigest()
-            cache_key = (digest, str(aspect_ratio or ""), str(project_id or ""))
-            cached = opts["upload_cache"].get(cache_key)
-            if cached:
-                return cached
+            cache_key = (digest, aspect_key, project_key, token_key)
+            if opts is not None:
+                cached = opts["upload_cache"].get(cache_key)
+                if cached:
+                    self._record_uploaded_media(
+                        opts, media_id=cached, project_id=project_key, sha256=digest, reused=True
+                    )
+                    return cached
+
+            persisted = await self._lookup_persistent_upload(digest, aspect_key, project_key, token_key)
+            if persisted:
+                if opts is not None:
+                    opts["upload_cache"][cache_key] = persisted
+                self._record_uploaded_media(
+                    opts, media_id=persisted, project_id=project_key, sha256=digest, reused=True
+                )
+                return persisted
 
         media_id = await super().upload_image(
             at,
@@ -513,8 +629,13 @@ class Flow2026ClientMixin:
             token_id=token_id,
             google_cookies=google_cookies,
         )
-        if opts is not None and cache_key is not None and media_id:
-            opts["upload_cache"][cache_key] = media_id
+        if media_id and digest is not None:
+            if opts is not None and cache_key is not None:
+                opts["upload_cache"][cache_key] = media_id
+            await self._save_persistent_upload(digest, aspect_key, project_key, token_key, media_id)
+            self._record_uploaded_media(
+                opts, media_id=media_id, project_id=project_key, sha256=digest, reused=False
+            )
         return media_id
 
     async def generate_image(self, *args, **kwargs):
@@ -659,19 +780,18 @@ class Flow2026HandlerMixin:
         end_id = (opts or {}).get("end_media_id")
         ref_ids = (opts or {}).get("media_ids") or []
 
-        # Inject pre-uploaded media_ids as sentinels before bytes images if provided.
+        # Inject pre-uploaded media_ids as sentinels preserving slot order when mixed with uploads.
         if video_mode == "frames":
-            if start_id or end_id:
-                frame_sentinels: List[bytes] = []
-                if start_id:
-                    frame_sentinels.append(make_media_id_sentinel(start_id))
-                if end_id:
-                    if not start_id:
-                        return cfg, img_list, "end_media_id requires start_media_id"
-                    frame_sentinels.append(make_media_id_sentinel(end_id))
-                img_list = frame_sentinels + img_list
-            elif ref_ids and not img_list:
-                img_list = [make_media_id_sentinel(mid) for mid in ref_ids]
+            if start_id and end_id:
+                img_list = [make_media_id_sentinel(start_id), make_media_id_sentinel(end_id)]
+            elif start_id:
+                img_list = [make_media_id_sentinel(start_id)] + img_list
+            elif end_id:
+                if not img_list:
+                    return cfg, img_list, "end_media_id requires start_media_id or a start image"
+                img_list = [img_list[0], make_media_id_sentinel(end_id)]
+            elif ref_ids:
+                img_list = [make_media_id_sentinel(mid) for mid in ref_ids] + img_list
 
             count = len(img_list)
             if count < 1 or count > 2:
