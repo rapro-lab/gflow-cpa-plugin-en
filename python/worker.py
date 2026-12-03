@@ -656,9 +656,9 @@ class GFlowService:
             return
 
         content = (
-            f"<video src='{video_url}' data-media-id='{media_id}' controls "
+            f"<video src='{video_url}' data-media-id='{media_name}' data-source-media-id='{media_id}' controls "
             f"style='max-width:100%'></video>\n"
-            f"upscaled: {resolution} | model: {model_key} | media: {media_id}"
+            f"upscaled: {resolution} | model: {model_key} | media: {media_name} | source: {media_id}"
         )
         response = {
             "id": f"chatcmpl-upscale-{int(_time.time())}",

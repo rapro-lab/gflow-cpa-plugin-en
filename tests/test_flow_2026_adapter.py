@@ -181,6 +181,37 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
         service.db.update_captcha_config.assert_awaited_once()
         service.db.reload_config_to_memory.assert_awaited_once()
 
+    def test_upsampled_record_variants_and_submission_diagnostics(self):
+        client_cls = DummyClient
+        uid = "cb7b0c85-1faa-46af-9e5f-1c9f4a485b77"
+        proj = "0bd62c40-04ae-47c4-92cd-20e67858401a"
+        self.assertTrue(client_cls._is_media_record_id(uid))
+        self.assertTrue(client_cls._is_media_record_id(f"{uid}_upsampled"))
+        self.assertTrue(client_cls._is_media_record_id(f"{uid}_720p_upsampled"))
+        self.assertTrue(client_cls._is_media_record_id(f"{uid}_1080p_upsampled"))
+        self.assertFalse(client_cls._is_media_record_id("not-a-uuid_upsampled"))
+
+        payload = [[[[f"{uid}_720p_upsampled", proj, None, ["status"]]]]]
+        normalized = client_cls._normalize_frontend_video_submission(
+            payload,
+            project_id=proj,
+            aspect_ratio="VIDEO_ASPECT_RATIO_PORTRAIT",
+            model_key="omni_upsampler_360p",
+            rpc_id="p0UkFb",
+        )
+        self.assertEqual(normalized["operations"][0]["name"], f"{uid}_720p_upsampled")
+        self.assertEqual(normalized["operations"][0]["mediaName"], f"{uid}_720p_upsampled")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            client_cls._normalize_frontend_video_submission(
+                [[["PUBLIC_ERROR_UNSAFE_GENERATION"]]],
+                project_id=proj,
+                aspect_ratio="VIDEO_ASPECT_RATIO_PORTRAIT",
+                model_key="omni_upsampler_360p",
+                rpc_id="p0UkFb",
+            )
+        self.assertIn("PUBLIC_ERROR_UNSAFE_GENERATION", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

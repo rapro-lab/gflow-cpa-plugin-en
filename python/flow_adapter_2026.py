@@ -8,6 +8,7 @@ routing, mediaId reuse, resolution enum alignment, and granular
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -22,6 +23,8 @@ OMNI_12_MAX_REFERENCES = 10
 IMAGE_MAX_REFERENCES = 10
 
 _SENTINEL_PREFIX = b"__GFLOW_MEDIA_ID__:"
+_UPSAMPLED_RECORD_RE = re.compile(r"_(?:[a-z0-9]+_)?upsampled$", re.IGNORECASE)
+_PUBLIC_ERROR_RE = re.compile(r"PUBLIC_ERROR_[A-Z0-9_]+")
 
 PROBABILISTIC_OUTPUT_SAFETY_CODES = frozenset({
     "PUBLIC_ERROR_UNSAFE_GENERATION",
@@ -359,6 +362,50 @@ def _resolution_proto_value(resolution_enum: Optional[int]) -> Optional[List[int
     return None
 
 
+def _summarize_payload_shape(value: Any, depth: int = 0) -> Any:
+    """Return a bounded, secret-free structural summary of an RPC payload."""
+    if depth >= 4:
+        return f"<{type(value).__name__}>"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) > 80 or "http" in value.lower() or "cookie" in value.lower():
+            return f"<str:{len(value)}>"
+        return value
+    if isinstance(value, list):
+        items = [_summarize_payload_shape(item, depth + 1) for item in value[:6]]
+        if len(value) > 6:
+            items.append(f"...(+{len(value) - 6})")
+        return items
+    if isinstance(value, dict):
+        summary = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= 6:
+                summary["..."] = f"+{len(value) - 6}"
+                break
+            summary[str(k)] = _summarize_payload_shape(v, depth + 1)
+        return summary
+    return f"<{type(value).__name__}>"
+
+
+def _find_public_error_code(value: Any) -> str:
+    """Extract the first PUBLIC_ERROR_* code from an arbitrary nested payload."""
+    if isinstance(value, str):
+        match = _PUBLIC_ERROR_RE.search(value)
+        return match.group(0) if match else ""
+    if isinstance(value, list):
+        for item in value:
+            found = _find_public_error_code(item)
+            if found:
+                return found
+    elif isinstance(value, dict):
+        for item in value.values():
+            found = _find_public_error_code(item)
+            if found:
+                return found
+    return ""
+
+
 class Flow2026ClientMixin:
     """Mixin over ``FlowClient`` aligning resolution enums, upload cache, and error codes."""
 
@@ -509,6 +556,91 @@ class Flow2026ClientMixin:
                     "video_url": video.get("fifeUrl"),
                 }
         return normalized
+
+    @classmethod
+    def _is_media_record_id(cls, value: Any) -> bool:
+        """Accept ``<uuid>``, ``<uuid>_upsampled``, and ``<uuid>_<res>_upsampled``."""
+        text = str(value or "").strip()
+        if not text:
+            return False
+        text = _UPSAMPLED_RECORD_RE.sub("", text)
+        return cls._is_uuid(text)
+
+    @classmethod
+    def _extract_frontend_video_records(
+        cls,
+        payload: Any,
+        project_id: Optional[str] = None,
+    ) -> List[List[Any]]:
+        """Extract Flow video records allowing ``_720p_upsampled`` suffixes and optional workflow IDs."""
+        records: List[List[Any]] = []
+
+        def walk(value: Any) -> None:
+            if isinstance(value, list):
+                if len(value) >= 2 and cls._is_media_record_id(value[0]):
+                    project_ok = (
+                        cls._is_uuid(value[1])
+                        if project_id is None
+                        else str(value[1] or "") == project_id
+                    )
+                    third_ok = (
+                        len(value) == 2
+                        or value[2] is None
+                        or str(value[2] or "").strip() == ""
+                        or cls._is_uuid(value[2])
+                    )
+                    if project_ok and third_ok:
+                        normalized_record = list(value)
+                        if len(normalized_record) == 2:
+                            normalized_record.append(None)
+                        records.append(normalized_record)
+                        return
+                for item in value:
+                    walk(item)
+            elif isinstance(value, dict):
+                for item in value.values():
+                    walk(item)
+
+        walk(payload)
+        unique: List[List[Any]] = []
+        seen = set()
+        for record in records:
+            key = str(record[0])
+            if key not in seen:
+                seen.add(key)
+                unique.append(record)
+        return unique
+
+    @classmethod
+    def _normalize_frontend_video_submission(
+        cls,
+        payload: Any,
+        *,
+        project_id: str,
+        aspect_ratio: str,
+        model_key: str,
+        rpc_id: str = "YhhmEf",
+    ) -> Dict[str, Any]:
+        """Classify nested PUBLIC_ERRORs and include structural diagnostics on empty submissions."""
+        try:
+            return super()._normalize_frontend_video_submission(
+                payload,
+                project_id=project_id,
+                aspect_ratio=aspect_ratio,
+                model_key=model_key,
+                rpc_id=rpc_id,
+            )
+        except RuntimeError as exc:
+            if "returned no generation operations" not in str(exc):
+                raise
+            code = cls._extract_frontend_rpc_error_code(payload) or _find_public_error_code(payload)
+            if code:
+                _, desc, _ = classify_public_error(code)
+                raise RuntimeError(f"{desc} [{code}]") from exc
+            shape = _summarize_payload_shape(payload)
+            raise RuntimeError(
+                f"Flow frontend video RPC returned no generation operations (rpc={rpc_id}, shape={shape})"
+            ) from exc
 
 
 class Flow2026HandlerMixin:
