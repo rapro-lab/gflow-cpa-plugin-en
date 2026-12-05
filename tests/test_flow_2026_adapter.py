@@ -245,6 +245,76 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cfg["model_key"], "macaron_cookie_i2v_fl_8s")
             self.assertEqual(imgs, [b"fresh-start", b"__GFLOW_MEDIA_ID__:cached-end"])
 
+    async def test_nano_banana_21_thinking_level_mapping_and_validation(self):
+        from flow_adapter_2026 import normalize_thinking_level
+
+        self.assertEqual(normalize_thinking_level("minimal"), "minimal")
+        self.assertEqual(normalize_thinking_level("alto"), "high")
+        self.assertEqual(normalize_thinking_level("Médio"), "medium")
+        self.assertEqual(normalize_thinking_level("baixo"), "low")
+        self.assertIsNone(normalize_thinking_level("auto"))
+        with self.assertRaises(ValueError):
+            normalize_thinking_level("extreme")
+
+        client = DummyClient(None)
+        with request_options_scope({"thinking_level": "high"}):
+            arg_high = client._build_frontend_image_generation_argument(
+                project_id="11111111-1111-1111-1111-111111111111",
+                prompt="test",
+                model_name="BELUGA",
+                aspect_ratio="IMAGE_ASPECT_RATIO_PORTRAIT",
+                recaptcha_token="tok",
+                session_id="sess",
+            )[1][0]
+        self.assertEqual(len(arg_high), 15)
+        self.assertEqual(arg_high[5], "BELUGA")
+        self.assertEqual(arg_high[14], 4)
+
+        # Without thinking_level, 14-slot contract stays intact
+        with request_options_scope({}):
+            arg_default = client._build_frontend_image_generation_argument(
+                project_id="11111111-1111-1111-1111-111111111111",
+                prompt="test",
+                model_name="BELUGA",
+                aspect_ratio="IMAGE_ASPECT_RATIO_PORTRAIT",
+                recaptcha_token="tok",
+                session_id="sess",
+            )[1][0]
+        self.assertEqual(len(arg_default), 14)
+
+        handler = DummyHandler.__new__(DummyHandler)
+        captured = {}
+
+        async def fake_super(token, project_id, model_config, prompt, images, stream, **kwargs):
+            captured["model_name"] = model_config["model_name"]
+            captured["upsample"] = model_config.get("upsample")
+            yield "ok"
+
+        base_21 = MODEL_CONFIG["gemini-3.1-flash-image-portrait-2k"]
+        with patch.object(GenerationHandler, "_handle_image_generation", side_effect=fake_super):
+            with request_options_scope({"thinking_level": "high"}):
+                chunks = [
+                    c async for c in handler._handle_image_generation(
+                        SimpleNamespace(id=1), "proj-1", base_21, "prompt", None, False
+                    )
+                ]
+        self.assertEqual(chunks, ["ok"])
+        self.assertEqual(captured["model_name"], "BELUGA")
+        self.assertEqual(captured["upsample"], "UPSAMPLE_IMAGE_RESOLUTION_2K")
+
+        # Reject thinking_level on non-BELUGA image models cleanly
+        base_pro = MODEL_CONFIG["gemini-3.0-pro-image-portrait"]
+        handler._mark_generation_failed = lambda *args, **kwargs: None
+        handler._create_error_response = lambda msg, status_code=400: {"error": msg, "status": status_code}
+        with request_options_scope({"thinking_level": "high"}):
+            err_chunks = [
+                c async for c in handler._handle_image_generation(
+                    SimpleNamespace(id=1), "proj-1", base_pro, "prompt", None, False
+                )
+            ]
+        self.assertEqual(err_chunks[0]["status"], 400)
+        self.assertIn("gflow-nano-banana-2.1", err_chunks[0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

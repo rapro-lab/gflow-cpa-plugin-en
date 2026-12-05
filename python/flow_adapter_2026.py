@@ -23,6 +23,13 @@ OMNI_12_MAX_FRAMES_START_END_DURATION = 10
 OMNI_12_MAX_REFERENCES = 10
 IMAGE_MAX_REFERENCES = 10
 
+BELUGA_THINKING_PROTO_MAP: Dict[str, int] = {
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+}
+
 _SENTINEL_PREFIX = b"__GFLOW_MEDIA_ID__:"
 _UPSAMPLED_RECORD_RE = re.compile(r"_(?:[a-z0-9]+_)?upsampled$", re.IGNORECASE)
 _PUBLIC_ERROR_RE = re.compile(r"PUBLIC_ERROR_[A-Z0-9_]+")
@@ -213,6 +220,30 @@ def normalize_video_resolution(value: Any, model: str = "") -> Optional[str]:
     return None
 
 
+def normalize_thinking_level(value: Any) -> Optional[str]:
+    """Normalize Nano Banana 2.1 reasoning level into ``minimal``, ``low``, ``medium``, ``high``, or ``None``."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(
+            f"Unsupported thinking_level '{value}'; expected 'minimal', 'low', 'medium', or 'high'"
+        )
+    raw = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if not raw or raw in {"default", "none", "off", "auto"}:
+        return None
+    if raw in {"minimal", "min"}:
+        return "minimal"
+    if raw in {"low", "baixo"}:
+        return "low"
+    if raw in {"medium", "med", "medio", "médio"}:
+        return "medium"
+    if raw in {"high", "alto", "max"}:
+        return "high"
+    raise ValueError(
+        f"Unsupported thinking_level '{value}'; expected 'minimal', 'low', 'medium', or 'high'"
+    )
+
+
 def _clean_id_list(raw: Any) -> List[str]:
     if not isinstance(raw, list):
         return []
@@ -241,10 +272,22 @@ def extract_request_options(params: Dict[str, Any]) -> Dict[str, Any]:
         video_mode = "frames"
     elif media_ids and video_mode is None:
         video_mode = "elements"
+    thinking_level = normalize_thinking_level(
+        _read_nested(
+            params,
+            "thinking_level",
+            "thinkingLevel",
+            "reasoning_level",
+            "reasoningLevel",
+            "reasoning_effort",
+            "reasoningEffort",
+        )
+    )
 
     return {
         "video_mode": video_mode,
         "resolution": resolution,
+        "thinking_level": thinking_level,
         "start_media_id": start_media_id,
         "end_media_id": end_media_id,
         "media_ids": media_ids,
@@ -410,6 +453,38 @@ def _find_public_error_code(value: Any) -> str:
 
 class Flow2026ClientMixin:
     """Mixin over ``FlowClient`` aligning resolution enums, upload cache, and error codes."""
+
+    def _build_frontend_image_generation_argument(
+        self,
+        *,
+        project_id: str,
+        prompt: str,
+        model_name: str,
+        aspect_ratio: str,
+        recaptcha_token: str,
+        session_id: str,
+        image_inputs: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Any]:
+        argument = super()._build_frontend_image_generation_argument(
+            project_id=project_id,
+            prompt=prompt,
+            model_name=model_name,
+            aspect_ratio=aspect_ratio,
+            recaptcha_token=recaptcha_token,
+            session_id=session_id,
+            image_inputs=image_inputs,
+        )
+        opts = CURRENT_REQUEST_OPTIONS.get()
+        thinking_level = (opts or {}).get("thinking_level")
+        if thinking_level:
+            proto_val = BELUGA_THINKING_PROTO_MAP.get(thinking_level)
+            if proto_val is not None and model_name == "BELUGA":
+                request = argument[1][0]
+                # Flow ogiZ0b slot 14 (1-based proto field 15): 1=minimal, 2=low, 3=medium, 4=high.
+                while len(request) <= 14:
+                    request.append(None)
+                request[14] = proto_val
+        return argument
 
     @staticmethod
     def _frontend_video_resolution(resolution: Optional[str]) -> Optional[int]:
@@ -873,6 +948,17 @@ class Flow2026HandlerMixin:
         **kwargs,
     ):
         opts = CURRENT_REQUEST_OPTIONS.get()
+        cfg = dict(model_config)
+        thinking_level = (opts or {}).get("thinking_level")
+        if thinking_level:
+            if cfg.get("model_name") != "BELUGA":
+                err = (
+                    f"thinking_level='{thinking_level}' is only supported with "
+                    "gflow-nano-banana-2.1 (Nano Banana 2.1)"
+                )
+                self._mark_generation_failed(kwargs.get("generation_result"), err)
+                yield self._create_error_response(err, status_code=400)
+                return
         img_list = list(images or [])
         ref_ids = (opts or {}).get("media_ids") or []
         if ref_ids:
@@ -880,7 +966,7 @@ class Flow2026HandlerMixin:
         async for chunk in super()._handle_image_generation(
             token,
             project_id,
-            model_config,
+            cfg,
             prompt,
             img_list if img_list else None,
             stream,

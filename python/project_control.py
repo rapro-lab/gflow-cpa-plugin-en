@@ -118,6 +118,8 @@ def model_capabilities(tokens=None):
             "imageSizes": sizes if kind == "image" else [],
             "durations": [],
         }
+        if model == "gflow-nano-banana-2.1":
+            metadata["thinkingLevels"] = ["minimal", "low", "medium", "high"]
         if kind == "video":
             if "omni-1.2" in model:
                 durations = list(range(3, 16))
