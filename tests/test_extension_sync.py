@@ -36,7 +36,25 @@ class ExtensionSyncTest(IsolatedAsyncioTestCase):
         self.service.token_manager.add_token.assert_not_awaited()
         kwargs = self.service.db.update_token.call_args.kwargs
         self.assertNotIn("is_active", kwargs)
+        self.assertEqual(kwargs["last_st_refresh_result"], "success")
         self.assertEqual(kwargs["credits"], 12)
+
+    async def test_session_expired_account_auto_reenabled_on_valid_sync(self):
+        self.service.db.get_token_by_email.return_value = SimpleNamespace(
+            id=4, is_active=False, ban_reason="session_expired"
+        )
+        self.service.account_validation_failures = {4: "gflow_google_auth_rejected"}
+        self.service.token_manager._mark_at_valid = Mock()
+        result = await sync_extension_account(self.service, self.payload)
+        self.assertTrue(result["success"])
+        self.assertTrue(result["auto_enabled"])
+        kwargs = self.service.db.update_token.call_args.kwargs
+        self.assertTrue(kwargs["is_active"])
+        self.assertIsNone(kwargs["ban_reason"])
+        self.assertIsNone(kwargs["banned_at"])
+        self.assertEqual(kwargs["last_st_refresh_result"], "success")
+        self.assertNotIn(4, self.service.account_validation_failures)
+        self.service.token_manager._mark_at_valid.assert_called_once_with(4)
 
     async def test_cookie_must_be_validated_before_database_write(self):
         self.service.flow_client.st_to_at.side_effect = RuntimeError("upstream error with sensitive details")

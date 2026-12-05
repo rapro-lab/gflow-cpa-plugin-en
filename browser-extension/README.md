@@ -8,7 +8,7 @@ Syncs the Google Flow session of the current Chrome / Edge browser to the local 
 2. In EasyCPA, go to GFlow → Add account and click "Copy extension config", paste it into the assistant's quick import box, and enter the current Google email.
 3. Sign in to [Google Flow](https://flow.google.com/projects) in the same browser profile and click "Save and sync now".
 
-After the first save, the local connection config is reused; there is no need to paste or enter credentials again. The 60-minute auto-sync requires the browser to stay open. For multiple Google accounts, use separate browser profiles.
+After the first save, the local connection config is reused; there is no need to paste or enter credentials again. The 45-minute auto-sync (and browser-startup sync) requires the browser to stay open. For multiple Google accounts, use separate browser profiles.
 
 ## Cost and data
 

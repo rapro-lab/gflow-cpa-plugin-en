@@ -2,7 +2,7 @@
 import asyncio
 import hashlib
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from credentials import normalize_account_input
 
@@ -201,21 +201,38 @@ async def _validate_and_save(service, email, session_token, cookies):
     except Exception as error:
         raise classify_sync_failure(error, "save") from None
     if existing:
+        recovered_from_expiry = getattr(existing, "ban_reason", None) == "session_expired"
         try:
             expires = session.get("expires")
             expires_at = datetime.fromisoformat(expires.replace("Z", "+00:00")) if expires else None
-            await service.db.update_token(
-                existing.id,
-                google_cookies=cookies,
-                st=session_token or "frontend-" + hashlib.sha256(cookies.encode()).hexdigest()[:32],
-                at=session["access_token"],
-                at_expires=expires_at,
-                login_account=email,
-                protocol_mode="protocol",
-                **({"credits": session["credits"]} if "credits" in session else {}),
-            )
+            updates = {
+                "google_cookies": cookies,
+                "st": session_token or "frontend-" + hashlib.sha256(cookies.encode()).hexdigest()[:32],
+                "at": session["access_token"],
+                "at_expires": expires_at,
+                "login_account": email,
+                "protocol_mode": "protocol",
+                "last_st_refresh_at": datetime.now(timezone.utc),
+                "last_st_refresh_result": "success",
+            }
+            if "credits" in session:
+                updates["credits"] = session["credits"]
+            if session.get("userPaygateTier"):
+                updates["user_paygate_tier"] = session["userPaygateTier"]
+            if recovered_from_expiry:
+                updates.update(is_active=True, ban_reason=None, banned_at=None)
+            await service.db.update_token(existing.id, **updates)
         except Exception as error:
             raise classify_sync_failure(error, "save") from None
+        failures = getattr(service, "account_validation_failures", None)
+        if isinstance(failures, dict):
+            failures.pop(existing.id, None)
+        if getattr(existing, "is_active", False) or recovered_from_expiry:
+            mark_valid = getattr(getattr(service, "token_manager", None), "_mark_at_valid", None)
+            if callable(mark_valid):
+                mark_valid(existing.id)
+        if recovered_from_expiry:
+            return {"success": True, "action": "updated", "auto_enabled": True, "token_id": existing.id, "message": "GFlow account session updated and re-enabled"}
         return {"success": True, "action": "updated", "token_id": existing.id, "message": "GFlow account session updated; the existing enabled/disabled state was kept"}
     try:
         account = await service.token_manager.add_token(

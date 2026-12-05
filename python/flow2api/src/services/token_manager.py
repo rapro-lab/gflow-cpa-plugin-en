@@ -340,9 +340,13 @@ class TokenManager:
 
     async def enable_token(self, token_id: int):
         """Enable a token and reset error count"""
-        # Enable the token
+        # Enable the token and clear stale session/refresh errors so health reflects active status
         await self.db.update_token(
-            token_id, is_active=True, ban_reason=None, banned_at=None
+            token_id,
+            is_active=True,
+            ban_reason=None,
+            banned_at=None,
+            last_st_refresh_result="",
         )
         # Reset error count when enabling (only reset total error_count, keep today_error_count)
         await self.db.reset_error_count(token_id)
@@ -1038,11 +1042,13 @@ class TokenManager:
                 interval_minutes = (
                     token.refresh_interval_minutes
                     or refresh_config.refresh_interval_minutes
-                    or 120
+                    or 45
                 )
-                interval_minutes = self._normalize_refresh_interval(interval_minutes)
+                interval_minutes = min(self._normalize_refresh_interval(interval_minutes), 45)
                 last_refresh = self._as_utc(token.last_st_refresh_at)
-                if last_refresh and now - last_refresh < timedelta(
+                at_expires = self._as_utc(token.at_expires)
+                expiring_soon = at_expires is None or (at_expires - now) <= timedelta(minutes=30)
+                if not expiring_soon and last_refresh and now - last_refresh < timedelta(
                     minutes=interval_minutes
                 ):
                     continue

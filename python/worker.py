@@ -166,10 +166,15 @@ class GFlowService:
 
         # Register handler into routes module so normalization works
         routes.set_generation_handler(self.generation_handler)
+        self.token_manager.start_protocol_refresher()
 
         self.initialized = True
         sys.stderr.write(f"[GFlowService] Initialized. DB={self.db_path}, Accounts={len(tokens)}\n")
         sys.stderr.flush()
+
+    async def shutdown(self):
+        if self.token_manager is not None:
+            await self.token_manager.stop_protocol_refresher()
 
     def send_line(self, data: Dict[str, Any]):
         out = json.dumps(data, ensure_ascii=False)
@@ -923,6 +928,7 @@ async def main():
 
     await dispatcher.shutdown()
     await lifecycle.shutdown()
+    await service.shutdown()
 
 
 if __name__ == "__main__":

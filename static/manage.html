@@ -750,6 +750,9 @@
         let html = '';
         for (const t of tokens) {
           const statusBadge = accountHealthBadge(t);
+          const statusNote = t.health?.code === 'session_expired'
+            ? '<small style="display:block;color:var(--danger);margin-top:4px;">Expired — sync in the browser extension or click Enable</small>'
+            : (!t.is_active ? '<small style="display:block;color:var(--text-dim);margin-top:4px;">Disabled account (preserved in list)</small>' : '');
 
           html += `<tr>
             <td><strong>#${t.id}</strong></td>
@@ -760,7 +763,7 @@
               <span class="badge ${t.image_enabled ? 'badge-success' : 'badge-warning'}">Image: ${t.image_enabled ? 'on' : 'off'}</span>
               <span class="badge ${t.video_enabled ? 'badge-success' : 'badge-warning'}">Video: ${t.video_enabled ? 'on' : 'off'}</span>
             </td>
-            <td>${statusBadge}</td>
+            <td>${statusBadge}${statusNote}</td>
             <td style="display:flex; gap:6px;">
               <button class="btn btn-secondary btn-sm" onclick="refreshCredits(${t.id})">Refresh credits</button>
               <button class="btn btn-secondary btn-sm" onclick="toggleToken(${t.id}, ${!t.is_active})">${t.is_active ? 'Disable' : 'Enable'}</button>

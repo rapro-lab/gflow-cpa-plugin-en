@@ -83,7 +83,7 @@ async function restoreAlarm() {
   const { config } = await chrome.storage.local.get('config');
   await chrome.alarms.clear(ALARM);
   if (config?.connectionToken && config.autoSync) {
-    await chrome.alarms.create(ALARM, { periodInMinutes: 60 });
+    await chrome.alarms.create(ALARM, { periodInMinutes: 45 });
   }
 }
 
@@ -341,7 +341,14 @@ if (chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) void syncNow(); });
 }
 if (chrome.runtime?.onStartup) {
-  chrome.runtime.onStartup.addListener(() => { void restoreAlarm(); });
+  chrome.runtime.onStartup.addListener(() => {
+    void restoreAlarm().then(async () => {
+      const { config } = await chrome.storage.local.get('config');
+      if (config?.connectionToken && config.autoSync !== false) {
+        setTimeout(() => { void syncNow(); }, 5000);
+      }
+    });
+  });
 }
 if (chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => { void restoreAlarm(); });
