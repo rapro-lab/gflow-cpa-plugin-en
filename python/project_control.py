@@ -101,8 +101,8 @@ def account_fingerprint(token):
 def account_label(token):
     email = str(getattr(token, "email", "") or getattr(token, "login_account", "") or "")
     if "@" in email:
-        user, domain = email.split("@", 1)
-        return (user[:1] or "*") + "***@" + domain
+        from account_health import mask_email
+        return mask_email(email)
     return "Google account " + str(token.id)
 
 

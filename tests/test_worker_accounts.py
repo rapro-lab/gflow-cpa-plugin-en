@@ -136,6 +136,23 @@ class WorkerAccountsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(health["enabled"])
         self.assertFalse(health["verified"])
 
+    async def test_list_tokens_masks_email_keeping_prefix_and_suffix(self):
+        from account_health import mask_email
+
+        self.assertEqual(mask_email("roberto.silva@gmail.com"), "rob***lva@gmail.com")
+        self.assertEqual(mask_email("abcdef@gmail.com"), "abc***def@gmail.com")
+        self.assertEqual(mask_email("owner@example.invalid"), "ow***er@example.invalid")
+        self.assertEqual(mask_email("test@example.com"), "t***t@example.com")
+        self.assertEqual(mask_email("ab@example.com"), "a***@example.com")
+        self.assertEqual(mask_email(""), "***")
+
+        service, _ = self.make_service()
+        token = service.token_manager.get_all_tokens.return_value[0]
+        token.email = "roberto.silva@gmail.com"
+        listing = await service.handle_list_tokens({})
+        self.assertEqual(listing["tokens"][0]["email"], "rob***lva@gmail.com")
+        self.assertNotIn("roberto.silva@gmail.com", str(listing))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -168,7 +168,7 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
         value, project = await self.create()
         self.assertEqual(project["id"], value["projectId"])
         self.assertEqual(project["flowProjectId"], self.remote_id)
-        self.assertEqual(project["accountLabel"], "o***@example.invalid")
+        self.assertEqual(project["accountLabel"], "ow***er@example.invalid")
         public = json.dumps(await self.control.handle(request("projects.get", workspaceId=value["workspaceId"],projectId=value["projectId"])))
         self.assertNotIn("owner@example.invalid", public)
         self.assertNotIn("SID=", public)

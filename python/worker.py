@@ -213,18 +213,12 @@ class GFlowService:
     async def handle_list_tokens(self, _params: Dict[str, Any]) -> Dict[str, Any]:
         await self.initialize()
         tokens = await self.token_manager.get_all_tokens()
+        from account_health import mask_email
         items = []
         for t in tokens:
-            email = t.email or ""
-            if "@" in email:
-                user, dom = email.split("@", 1)
-                masked = (user[0] + "***" if len(user) > 0 else "***") + "@" + dom
-            else:
-                masked = email[:2] + "***" if len(email) > 2 else "***"
-
             items.append({
                 "id": t.id,
-                "email": masked,
+                "email": mask_email(t.email),
                 "name": t.name or "",
                 "remark": t.remark or "",
                 "is_active": t.is_active,

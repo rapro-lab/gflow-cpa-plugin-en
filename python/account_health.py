@@ -19,6 +19,30 @@ def _as_utc(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def mask_email(email) -> str:
+    """Mask an account email while keeping enough prefix/suffix characters to distinguish accounts."""
+    value = str(email or "").strip()
+    if not value:
+        return "***"
+    if "@" in value:
+        user, dom = value.split("@", 1)
+        n = len(user)
+        if n >= 6:
+            masked_user = f"{user[:3]}***{user[-3:]}"
+        elif n == 5:
+            masked_user = f"{user[:2]}***{user[-2:]}"
+        elif n >= 3:
+            masked_user = f"{user[:1]}***{user[-1:]}"
+        elif n >= 1:
+            masked_user = f"{user[0]}***"
+        else:
+            masked_user = "***"
+        return f"{masked_user}@{dom}"
+    if len(value) >= 6:
+        return f"{value[:3]}***{value[-3:]}"
+    return f"{value[:2]}***" if len(value) > 2 else "***"
+
+
 def account_health(token, *, now=None, recent_validation_expires=0.0,
                    monotonic_now=None, validation_failure=None):
     """从账号快照及当前进程的成功校验 TTL 构造不含凭据的展示状态。
