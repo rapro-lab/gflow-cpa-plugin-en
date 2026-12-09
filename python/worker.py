@@ -48,15 +48,16 @@ if os.name == "nt":
 
 
 def get_gflow_model_catalog() -> List[Dict[str, Any]]:
-    """返回供 EasyCPA 与客户端模型选择器展示的核心模型列表（6 个活跃模型）。
+    """返回供 EasyCPA 与客户端模型选择器展示的核心模型列表（7 个活跃模型）。
 
-    包括 3 个图片模型与 3 个视频模型（Omni 1.2 Flash、Omni 1.1 Flash 与 Veo 3.1 Lite）。
+    包括 4 个图片模型与 3 个视频模型（Omni 1.2 Flash、Omni 1.1 Flash 与 Veo 3.1 Lite）。
     upscale 与历史别名保留在后端路由中，不在选择器暴露。
     """
     base_models = [
-        ("gflow-nano-banana-pro", "nano-banana-pro", "image", "Nano Banana Pro", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
-        ("gflow-nano-banana-2-lite", "nano-banana-2-lite", "image", "Nano Banana 2 Lite", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
-        ("gflow-nano-banana-2.1", "nano-banana-2.1", "image", "Nano Banana 2.1", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with automatic 1K/2K/4K mapping"),
+        ("gflow-nano-banana-pro", "nano-banana-pro", "image", "Nano Banana Pro", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with 1K/2K/4K and batch count 1-4"),
+        ("gflow-nano-banana-2-lite", "nano-banana-2-lite", "image", "Nano Banana 2 Lite", "Google Flow core image model - supports 1:1, 16:9, 9:16, 4:3, 3:4 with 1K/2K/4K and batch count 1-4"),
+        ("gflow-nano-banana-2.1", "nano-banana-2.1", "image", "Nano Banana 2.1", "Google Flow image model - supports 14 aspect ratios, thinking_level (minimal/low/medium/high), 1K/2K/4K and batch count 1-4"),
+        ("gflow-nano-banana-3", "nano-banana-3", "image", "Nano Banana 3", "Google Flow latest image model (Paper Volcano) - supports 14 aspect ratios, thinking_level (low/medium/high), native 1K/2K (4K upscaled) and batch count 1-4"),
         ("gflow-omni-1.2-flash", "omni-1.2-flash", "video", "Omni 1.2 Flash", "Google Flow video model - supports 3s-15s durations, 360p/720p, frames (start/end) and up to 10 reference elements"),
         ("gflow-omni-1.1-flash", "omni-1.1-flash", "video", "Omni 1.1 Flash", "Google Flow legacy video model (until Dec 5) - supports 4s/6s/8s/10s durations with automatic landscape/portrait mapping"),
         ("gflow-veo-3.1-lite", "veo-3.1-lite", "video", "Veo 3.1 - Lite", "Google Flow video model - supports 4s/6s/8s durations with frames and elements routing"),
@@ -712,11 +713,13 @@ class GFlowService:
             info["resolution"] = req_opts["active_resolution"]
         if req_opts.get("uploaded_media"):
             info["uploaded_media"] = list(req_opts["uploaded_media"])
+        if req_opts.get("generated_images"):
+            info["images"] = list(req_opts["generated_images"])
         return info
 
     @classmethod
     def _attach_gflow_media_to_sse(cls, chunk: str, req_opts: Dict[str, Any]) -> str:
-        has_meta = bool(req_opts.get("last_media") or req_opts.get("uploaded_media"))
+        has_meta = bool(req_opts.get("last_media") or req_opts.get("uploaded_media") or req_opts.get("generated_images"))
         if not has_meta or not isinstance(chunk, str) or not chunk.startswith("data: "):
             return chunk
         body = chunk[6:].strip()
@@ -837,7 +840,7 @@ class GFlowService:
                         return
                     from media_response import inline_cached_images
                     payload = inline_cached_images(payload, self.tmp_dir)
-                    if isinstance(payload, dict) and (req_opts.get("last_media") or req_opts.get("uploaded_media")):
+                    if isinstance(payload, dict) and (req_opts.get("last_media") or req_opts.get("uploaded_media") or req_opts.get("generated_images")):
                         payload["gflow_media"] = self._build_gflow_media_envelope(req_opts)
                     self.send_line({
                         "id": req_id,

@@ -22,6 +22,9 @@ OMNI_12_MAX_DURATION = 15
 OMNI_12_MAX_FRAMES_START_END_DURATION = 10
 OMNI_12_MAX_REFERENCES = 10
 IMAGE_MAX_REFERENCES = 10
+IMAGE_MAX_BATCH_COUNT = 4
+
+BELUGA_THINKING_MODELS = frozenset({"BELUGA", "BELUGA_THINKING_MED"})
 
 BELUGA_THINKING_PROTO_MAP: Dict[str, int] = {
     "minimal": 1,
@@ -29,6 +32,61 @@ BELUGA_THINKING_PROTO_MAP: Dict[str, int] = {
     "medium": 3,
     "high": 4,
 }
+
+IMAGE_NATIVE_RES_PROTO_MAP: Dict[str, int] = {
+    "1k": 1,
+    "2k": 2,
+}
+
+# Verified against Flow's live JS (_.ou, _.kPb, LAa) and HTrJv MODEL_CONFIG.
+# Tuple: (human_aspect, model_slug, flow_enum_name, proto_int, float_ratio)
+IMAGE_ASPECT_SPECS: List[Tuple[str, str, str, int, float]] = [
+    ("1:1", "square", "IMAGE_ASPECT_RATIO_SQUARE", 1, 1.0),
+    ("9:16", "portrait", "IMAGE_ASPECT_RATIO_PORTRAIT", 2, 9 / 16),
+    ("16:9", "landscape", "IMAGE_ASPECT_RATIO_LANDSCAPE", 3, 16 / 9),
+    ("3:4", "three-four", "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR", 4, 3 / 4),
+    ("4:3", "four-three", "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE", 5, 4 / 3),
+    ("2:3", "two-three", "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE", 6, 2 / 3),
+    ("3:2", "three-two", "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO", 7, 3 / 2),
+    ("4:5", "four-five", "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE", 8, 4 / 5),
+    ("5:4", "five-four", "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR", 9, 5 / 4),
+    ("21:9", "ultrawide", "IMAGE_ASPECT_RATIO_ULTRAWIDE", 10, 21 / 9),
+    ("1:4", "one-four", "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_FOUR", 11, 1 / 4),
+    ("4:1", "four-one", "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_ONE", 12, 4.0),
+    ("1:8", "one-eight", "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_EIGHT", 13, 1 / 8),
+    ("8:1", "eight-one", "IMAGE_ASPECT_RATIO_LANDSCAPE_EIGHT_ONE", 14, 8.0),
+]
+
+CLASSIC_IMAGE_ASPECTS: List[str] = ["1:1", "16:9", "9:16", "4:3", "3:4"]
+ALL_IMAGE_ASPECTS: List[str] = [spec[0] for spec in IMAGE_ASPECT_SPECS]
+ALL_IMAGE_SLUGS: List[str] = [spec[1] for spec in IMAGE_ASPECT_SPECS]
+
+IMAGE_SLUG_TO_FLOW_ENUM: Dict[str, str] = {spec[1]: spec[2] for spec in IMAGE_ASPECT_SPECS}
+IMAGE_SLUG_TO_FLOAT: Dict[str, float] = {spec[1]: spec[4] for spec in IMAGE_ASPECT_SPECS}
+
+IMAGE_ASPECT_TO_SLUG: Dict[str, str] = {}
+for _human, _slug, _flow_enum, _proto, _ratio in IMAGE_ASPECT_SPECS:
+    IMAGE_ASPECT_TO_SLUG[_human] = _slug
+    IMAGE_ASPECT_TO_SLUG[_human.replace(":", "-")] = _slug
+    IMAGE_ASPECT_TO_SLUG[_slug] = _slug
+    IMAGE_ASPECT_TO_SLUG[_slug.replace("-", "_")] = _slug
+    IMAGE_ASPECT_TO_SLUG[_flow_enum.lower()] = _slug
+IMAGE_ASPECT_TO_SLUG["image_aspect_ratio_16_9"] = "landscape"
+IMAGE_ASPECT_TO_SLUG["image_aspect_ratio_four_three"] = "four-three"
+IMAGE_ASPECT_TO_SLUG["image_aspect_ratio_three_four"] = "three-four"
+
+FRONTEND_IMAGE_ASPECT_PROTO_MAP: Dict[str, int] = {
+    spec[2]: spec[3] for spec in IMAGE_ASPECT_SPECS
+}
+FRONTEND_IMAGE_ASPECT_PROTO_MAP.update({
+    "IMAGE_ASPECT_RATIO_16_9": 3,
+    "IMAGE_ASPECT_RATIO_FOUR_THREE": 5,
+    "IMAGE_ASPECT_RATIO_THREE_FOUR": 4,
+    "LANDSCAPE": 3,
+    "PORTRAIT": 2,
+    "SQUARE": 1,
+    "ULTRAWIDE": 10,
+})
 
 _SENTINEL_PREFIX = b"__GFLOW_MEDIA_ID__:"
 _UPSAMPLED_RECORD_RE = re.compile(r"_(?:[a-z0-9]+_)?upsampled$", re.IGNORECASE)
@@ -220,8 +278,25 @@ def normalize_video_resolution(value: Any, model: str = "") -> Optional[str]:
     return None
 
 
+def normalize_image_count(value: Any) -> int:
+    """Normalize requested batch image count (1..4) for a single Flow image generation call."""
+    if value is None or value == "":
+        return 1
+    if isinstance(value, bool):
+        raise ValueError("Image count must be an integer between 1 and 4")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Unsupported image count '{value}'; expected an integer between 1 and 4") from exc
+    if parsed < 1 or parsed > IMAGE_MAX_BATCH_COUNT:
+        raise ValueError(
+            f"Unsupported image count '{value}'; Flow supports 1 to {IMAGE_MAX_BATCH_COUNT} images per request"
+        )
+    return parsed
+
+
 def normalize_thinking_level(value: Any) -> Optional[str]:
-    """Normalize Nano Banana 2.1 reasoning level into ``minimal``, ``low``, ``medium``, ``high``, or ``None``."""
+    """Normalize Nano Banana 2.1 / 3 reasoning level into ``minimal``, ``low``, ``medium``, ``high``, or ``None``."""
     if value is None:
         return None
     if not isinstance(value, str):
@@ -283,18 +358,32 @@ def extract_request_options(params: Dict[str, Any]) -> Dict[str, Any]:
             "reasoningEffort",
         )
     )
+    count = normalize_image_count(
+        _read_nested(
+            params,
+            "count",
+            "n",
+            "image_count",
+            "imageCount",
+            "output_count",
+            "outputCount",
+        )
+    )
 
     return {
         "video_mode": video_mode,
         "resolution": resolution,
         "thinking_level": thinking_level,
+        "count": count,
         "start_media_id": start_media_id,
         "end_media_id": end_media_id,
         "media_ids": media_ids,
         "upload_cache": {},
         "uploaded_media": [],
+        "generated_media": [],
         "last_media": None,
         "effective_video_mode": None,
+        "active_image_resolution": None,
     }
 
 
@@ -310,12 +399,58 @@ def request_options_scope(params: Optional[Dict[str, Any]] = None):
 
 
 def register_modern_models(model_config: Dict[str, Dict[str, Any]]) -> None:
-    """Register Omni 1.2 Flash (3-15s, 360p/720p) and align image/lite limits."""
+    """Register Nano Banana 3, extended image aspects, Omni 1.2 Flash, and align limits."""
     # Update image models to allow up to 10 reference images (matching live HTrJv).
     for cfg in model_config.values():
         if cfg.get("type") == "image" and cfg.get("supports_images"):
             if (cfg.get("max_images") or 0) < IMAGE_MAX_REFERENCES:
                 cfg["max_images"] = IMAGE_MAX_REFERENCES
+
+    # Register all 14 aspect ratios for Nano Banana 2.1 (BELUGA) and Nano Banana 3 (BELUGA_THINKING_MED).
+    for slug, flow_enum in IMAGE_SLUG_TO_FLOW_ENUM.items():
+        # Nano Banana 2.1 (BELUGA) extended ratios (classic 5 already exist from upstream)
+        for size_suffix, upsample_res in (
+            ("", None),
+            ("-2k", "UPSAMPLE_IMAGE_RESOLUTION_2K"),
+            ("-4k", "UPSAMPLE_IMAGE_RESOLUTION_4K"),
+        ):
+            beluga_key = f"gemini-3.1-flash-image-{slug}{size_suffix}"
+            if beluga_key not in model_config:
+                entry = {
+                    "type": "image",
+                    "model_name": "BELUGA",
+                    "aspect_ratio": flow_enum,
+                    "supports_images": True,
+                    "min_images": 0,
+                    "max_images": IMAGE_MAX_REFERENCES,
+                    "listed": True,
+                    "display_name": "Nano Banana 2.1",
+                }
+                if upsample_res:
+                    entry["upsample"] = upsample_res
+                model_config[beluga_key] = entry
+
+        # Nano Banana 3 (BELUGA_THINKING_MED): native 1k/2k in ogiZ0b (request[17]), 4k via upsample.
+        for size_suffix, native_res, upsample_res in (
+            ("", "1k", None),
+            ("-2k", "2k", None),
+            ("-4k", "2k", "UPSAMPLE_IMAGE_RESOLUTION_4K"),
+        ):
+            nb3_key = f"nano-banana-3-{slug}{size_suffix}"
+            entry = {
+                "type": "image",
+                "model_name": "BELUGA_THINKING_MED",
+                "aspect_ratio": flow_enum,
+                "native_image_resolution": native_res,
+                "supports_images": True,
+                "min_images": 0,
+                "max_images": IMAGE_MAX_REFERENCES,
+                "listed": True,
+                "display_name": "Nano Banana 3",
+            }
+            if upsample_res:
+                entry["upsample"] = upsample_res
+            model_config[nb3_key] = entry
 
     # Enrich Veo 3.1 Lite configs with explicit start/end/reference keys.
     for orientation in ("landscape", "portrait"):
@@ -454,6 +589,15 @@ def _find_public_error_code(value: Any) -> str:
 class Flow2026ClientMixin:
     """Mixin over ``FlowClient`` aligning resolution enums, upload cache, and error codes."""
 
+    CURRENT_IMAGE_MODELS = frozenset({"BELUGA", "BELUGA_THINKING_MED", "HARBOR_SEAL", "GEM_PIX_2"})
+
+    @staticmethod
+    def _map_frontend_image_aspect_ratio(aspect_ratio: str) -> int:
+        key = str(aspect_ratio or "").strip().upper()
+        if key in FRONTEND_IMAGE_ASPECT_PROTO_MAP:
+            return FRONTEND_IMAGE_ASPECT_PROTO_MAP[key]
+        raise ValueError(f"Unsupported Flow image aspect ratio: {aspect_ratio}")
+
     def _build_frontend_image_generation_argument(
         self,
         *,
@@ -465,6 +609,9 @@ class Flow2026ClientMixin:
         session_id: str,
         image_inputs: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Any]:
+        import random
+        import uuid
+
         argument = super()._build_frontend_image_generation_argument(
             project_id=project_id,
             prompt=prompt,
@@ -474,16 +621,36 @@ class Flow2026ClientMixin:
             session_id=session_id,
             image_inputs=image_inputs,
         )
-        opts = CURRENT_REQUEST_OPTIONS.get()
-        thinking_level = (opts or {}).get("thinking_level")
+        opts = CURRENT_REQUEST_OPTIONS.get() or {}
+        request = argument[1][0]
+        thinking_level = opts.get("thinking_level")
         if thinking_level:
             proto_val = BELUGA_THINKING_PROTO_MAP.get(thinking_level)
-            if proto_val is not None and model_name == "BELUGA":
-                request = argument[1][0]
+            if proto_val is not None and model_name in BELUGA_THINKING_MODELS:
                 # Flow ogiZ0b slot 14 (1-based proto field 15): 1=minimal, 2=low, 3=medium, 4=high.
                 while len(request) <= 14:
                     request.append(None)
                 request[14] = proto_val
+
+        native_res = opts.get("active_image_resolution")
+        if native_res and model_name == "BELUGA_THINKING_MED":
+            res_val = IMAGE_NATIVE_RES_PROTO_MAP.get(str(native_res).lower())
+            if res_val is not None:
+                # Flow ogiZ0b slot 17 (1-based proto field 18): 1=1k, 2=2k.
+                while len(request) <= 17:
+                    request.append(None)
+                request[17] = res_val
+
+        count = int(opts.get("count") or 1)
+        if count > 1:
+            batch_requests = [request]
+            for _ in range(1, count):
+                cloned = list(request)
+                # Flow _.VPb uses an independent random seed (slot 3) and request UUID (slot 13) per image.
+                cloned[3] = random.randint(1, 2147483647)
+                cloned[13] = str(uuid.uuid4()).upper()
+                batch_requests.append(cloned)
+            argument[1] = batch_requests
         return argument
 
     @staticmethod
@@ -718,14 +885,24 @@ class Flow2026ClientMixin:
         opts = CURRENT_REQUEST_OPTIONS.get()
         if opts is not None and isinstance(result, dict):
             media = result.get("media") or []
-            if media and isinstance(media[0], dict):
-                media_id = str(media[0].get("name") or "").strip()
-                if media_id:
-                    opts["last_media"] = {
-                        "type": "image",
-                        "media_id": media_id,
-                        "project_id": kwargs.get("project_id"),
-                    }
+            extracted_list = []
+            for item in media:
+                if not isinstance(item, dict):
+                    continue
+                mid = str(item.get("name") or "").strip()
+                fife_url = str(
+                    ((item.get("image") or {}).get("generatedImage") or {}).get("fifeUrl") or ""
+                ).strip()
+                if mid or fife_url:
+                    extracted_list.append({"media_id": mid, "url": fife_url})
+            opts["generated_media"] = extracted_list
+            opts["generation_session_id"] = session_id
+            if extracted_list and extracted_list[0].get("media_id"):
+                opts["last_media"] = {
+                    "type": "image",
+                    "media_id": extracted_list[0]["media_id"],
+                    "project_id": kwargs.get("project_id"),
+                }
         return result, session_id, trace
 
     @classmethod
@@ -937,6 +1114,130 @@ class Flow2026HandlerMixin:
 
         return cfg, (img_list if img_list else None), None
 
+    async def _finalize_extra_batch_image(
+        self,
+        item: Dict[str, Any],
+        *,
+        token: Any,
+        project_id: str,
+        cfg: Dict[str, Any],
+        session_id: Optional[str],
+        response_state: Optional[Dict[str, Any]],
+    ) -> str:
+        """Upsample (when requested) and cache an additional image from a batch ogiZ0b reply."""
+        from src.core.account_tiers import normalize_user_paygate_tier
+        from src.core.config import config
+
+        image_url = str(item.get("url") or "").strip()
+        media_id = str(item.get("media_id") or "").strip()
+        upsample_resolution = cfg.get("upsample")
+        if upsample_resolution and media_id:
+            resolution_name = "4K" if "4K" in str(upsample_resolution).upper() else "2K"
+            normalized_tier = normalize_user_paygate_tier(getattr(token, "user_paygate_tier", None))
+            max_retries = max(1, int(getattr(config, "flow_max_retries", 1) or 1))
+            for retry_attempt in range(max_retries):
+                try:
+                    encoded_image = await self.flow_client.upsample_image(
+                        at=getattr(token, "at", ""),
+                        project_id=project_id,
+                        media_id=media_id,
+                        target_resolution=upsample_resolution,
+                        user_paygate_tier=normalized_tier,
+                        session_id=session_id,
+                        token_id=getattr(token, "id", None),
+                        google_cookies=getattr(token, "google_cookies", None),
+                    )
+                    if encoded_image:
+                        if str(encoded_image).startswith("https://"):
+                            return str(encoded_image)
+                        try:
+                            cached_filename = await self.file_cache.cache_base64_image(
+                                encoded_image, resolution_name
+                            )
+                            return f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
+                        except Exception:
+                            return f"data:image/jpeg;base64,{encoded_image}"
+                    break
+                except Exception as exc:
+                    retry_reason = self.flow_client._get_retry_reason(str(exc))
+                    if retry_reason and retry_attempt < max_retries - 1:
+                        import asyncio
+                        await asyncio.sleep(1)
+                        continue
+                    break
+
+        if getattr(config, "cache_enabled", False) and image_url:
+            try:
+                cached_filename = await self.file_cache.download_and_cache(image_url, "image")
+                return f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
+            except Exception:
+                return image_url
+        return image_url
+
+    @staticmethod
+    def _rewrite_batch_image_chunk(chunk: Any, urls: List[str], stream: bool) -> Any:
+        import json as _json
+
+        markdown = "\n".join(f"![Generated Image {idx}]({u})" for idx, u in enumerate(urls, 1))
+        if stream:
+            if not isinstance(chunk, str) or not chunk.startswith("data: "):
+                return chunk
+            body = chunk[6:].strip()
+            if not body or body == "[DONE]":
+                return chunk
+            try:
+                parsed = _json.loads(body)
+            except (ValueError, TypeError):
+                return chunk
+            choices = parsed.get("choices") if isinstance(parsed, dict) else None
+            if not isinstance(choices, list) or not choices:
+                return chunk
+            if choices[0].get("finish_reason") != "stop":
+                return chunk
+            delta = choices[0].get("delta")
+            if isinstance(delta, dict) and "![Generated Image](" in str(delta.get("content") or ""):
+                delta["content"] = markdown
+                return f"data: {_json.dumps(parsed, ensure_ascii=False)}\n\n"
+            return chunk
+
+        if isinstance(chunk, str):
+            try:
+                parsed = _json.loads(chunk)
+            except (ValueError, TypeError):
+                return chunk
+            choices = parsed.get("choices") if isinstance(parsed, dict) else None
+            if isinstance(choices, list) and choices:
+                msg = choices[0].get("message")
+                if isinstance(msg, dict) and "![Generated Image](" in str(msg.get("content") or ""):
+                    msg["content"] = markdown
+                    return _json.dumps(parsed, ensure_ascii=False)
+        return chunk
+
+    @staticmethod
+    def _extract_single_image_url_from_chunk(chunk: Any, stream: bool) -> Optional[str]:
+        import json as _json
+
+        text = ""
+        if stream:
+            if isinstance(chunk, str) and chunk.startswith("data: "):
+                try:
+                    parsed = _json.loads(chunk[6:].strip())
+                    choices = parsed.get("choices") or []
+                    if choices and choices[0].get("finish_reason") == "stop":
+                        text = str(((choices[0].get("delta") or {}).get("content")) or "")
+                except (ValueError, TypeError):
+                    return None
+        elif isinstance(chunk, str):
+            try:
+                parsed = _json.loads(chunk)
+                choices = parsed.get("choices") or []
+                if choices:
+                    text = str(((choices[0].get("message") or {}).get("content")) or "")
+            except (ValueError, TypeError):
+                return None
+        match = re.search(r"!\[Generated Image\]\(([^)\s]+)\)", text)
+        return match.group(1) if match else None
+
     async def _handle_image_generation(
         self,
         token,
@@ -951,10 +1252,10 @@ class Flow2026HandlerMixin:
         cfg = dict(model_config)
         thinking_level = (opts or {}).get("thinking_level")
         if thinking_level:
-            if cfg.get("model_name") != "BELUGA":
+            if cfg.get("model_name") not in BELUGA_THINKING_MODELS:
                 err = (
                     f"thinking_level='{thinking_level}' is only supported with "
-                    "gflow-nano-banana-2.1 (Nano Banana 2.1)"
+                    "gflow-nano-banana-2.1 (Nano Banana 2.1) or gflow-nano-banana-3 (Nano Banana 3)"
                 )
                 self._mark_generation_failed(kwargs.get("generation_result"), err)
                 yield self._create_error_response(err, status_code=400)
@@ -963,16 +1264,51 @@ class Flow2026HandlerMixin:
         ref_ids = (opts or {}).get("media_ids") or []
         if ref_ids:
             img_list = [make_media_id_sentinel(mid) for mid in ref_ids] + img_list
-        async for chunk in super()._handle_image_generation(
-            token,
-            project_id,
-            cfg,
-            prompt,
-            img_list if img_list else None,
-            stream,
-            **kwargs,
-        ):
-            yield chunk
+
+        prev_res = opts.get("active_image_resolution") if opts is not None else None
+        if opts is not None:
+            opts["active_image_resolution"] = cfg.get("native_image_resolution")
+        try:
+            async for chunk in super()._handle_image_generation(
+                token,
+                project_id,
+                cfg,
+                prompt,
+                img_list if img_list else None,
+                stream,
+                **kwargs,
+            ):
+                generated_media = (opts or {}).get("generated_media") or []
+                first_url = (
+                    self._extract_single_image_url_from_chunk(chunk, stream)
+                    if len(generated_media) > 1
+                    else None
+                )
+                if first_url and len(generated_media) > 1:
+                    all_urls = [first_url]
+                    for extra_item in generated_media[1:]:
+                        extra_url = await self._finalize_extra_batch_image(
+                            extra_item,
+                            token=token,
+                            project_id=project_id,
+                            cfg=cfg,
+                            session_id=(opts or {}).get("generation_session_id"),
+                            response_state=kwargs.get("response_state"),
+                        )
+                        all_urls.append(extra_url)
+                    if opts is not None:
+                        opts["generated_images"] = [
+                            {
+                                "media_id": item.get("media_id") or "",
+                                **({"url": u} if str(u).startswith("https://") else {}),
+                            }
+                            for item, u in zip(generated_media, all_urls)
+                        ]
+                    chunk = self._rewrite_batch_image_chunk(chunk, all_urls, stream)
+                yield chunk
+        finally:
+            if opts is not None:
+                opts["active_image_resolution"] = prev_res
 
     async def _handle_video_generation(
         self,

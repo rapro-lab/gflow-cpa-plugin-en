@@ -9,6 +9,9 @@ from src.core.model_resolver import (
 from src.core.logger import debug_logger
 from src.services.generation_handler import MODEL_CONFIG
 from flow_adapter_2026 import (
+    ALL_IMAGE_SLUGS,
+    IMAGE_ASPECT_TO_SLUG,
+    IMAGE_SLUG_TO_FLOAT,
     OMNI_12_MAX_DURATION,
     OMNI_12_MIN_DURATION,
     normalize_video_mode,
@@ -162,6 +165,7 @@ def normalize_model_alias(m: str) -> str:
         ("nano-banana-2.0-lite", "gemini-3.1-flash-lite-image"),
         ("nano-banana-pro", "gemini-3.0-pro-image"),
         ("nano-banana-2.1", "gemini-3.1-flash-image"),
+        ("nano-banana-3", "nano-banana-3"),
         ("nano-banana", "gemini-3.1-flash-image"),
     ]
     for nb, gem in prefixes:
@@ -170,6 +174,8 @@ def normalize_model_alias(m: str) -> str:
             break
 
     ratios = [
+        ("-21-9", "-ultrawide"),
+        ("-21:9", "-ultrawide"),
         ("-16-9", "-landscape"),
         ("-16:9", "-landscape"),
         ("-9-16", "-portrait"),
@@ -180,11 +186,110 @@ def normalize_model_alias(m: str) -> str:
         ("-4:3", "-four-three"),
         ("-3-4", "-three-four"),
         ("-3:4", "-three-four"),
+        ("-3-2", "-three-two"),
+        ("-3:2", "-three-two"),
+        ("-2-3", "-two-three"),
+        ("-2:3", "-two-three"),
+        ("-4-5", "-four-five"),
+        ("-4:5", "-four-five"),
+        ("-5-4", "-five-four"),
+        ("-5:4", "-five-four"),
+        ("-4-1", "-four-one"),
+        ("-4:1", "-four-one"),
+        ("-1-4", "-one-four"),
+        ("-1:4", "-one-four"),
+        ("-8-1", "-eight-one"),
+        ("-8:1", "-eight-one"),
+        ("-1-8", "-one-eight"),
+        ("-1:8", "-one-eight"),
     ]
     for r_num, r_name in ratios:
         if r_num in m:
             m = m.replace(r_num, r_name)
     return m
+
+
+def _normalize_modern_image_aspect(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    raw = val.strip().lower()
+    if not raw:
+        return None
+    return IMAGE_ASPECT_TO_SLUG.get(raw)
+
+
+def _normalize_modern_image_size(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    raw = val.strip().lower()
+    if raw in {"1k", "2k", "4k"}:
+        return raw
+    return None
+
+
+def _extract_modern_image_params(request: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Extract extended 14-aspect ratios and imageSize from request/generationConfig/extra."""
+    aspect_slug: Optional[str] = None
+    image_size: Optional[str] = None
+    if request is None:
+        return None, None
+
+    def _read_obj(obj: Any, *keys: str) -> Any:
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            for k in keys:
+                if obj.get(k) is not None:
+                    return obj.get(k)
+            return None
+        for k in keys:
+            v = getattr(obj, k, None)
+            if v is not None:
+                return v
+        extra = getattr(obj, "__pydantic_extra__", None) or {}
+        for k in keys:
+            if extra.get(k) is not None:
+                return extra.get(k)
+        return None
+
+    extra = getattr(request, "__pydantic_extra__", None) or {}
+    extra_body = _read_obj(request, "extra_body", "extraBody") or {}
+    gen = _read_obj(request, "generationConfig", "generation_config") or (
+        _read_obj(extra_body, "generationConfig", "generation_config")
+        if isinstance(extra_body, dict)
+        else {}
+    )
+    img_cfg = _read_obj(gen, "imageConfig", "image_config") if gen else None
+    quality_map = {"low": None, "standard": None, "medium": "2k", "high": "4k", "hd": "4k", "ultra": "4k"}
+
+    for source in (img_cfg, gen, request, extra, extra_body):
+        if source is None:
+            continue
+        if aspect_slug is None:
+            aspect_slug = _normalize_modern_image_aspect(
+                _read_obj(source, "aspectRatio", "aspect_ratio", "aspect")
+            )
+        if aspect_slug is None:
+            sz = _read_obj(source, "size")
+            if isinstance(sz, str):
+                m = OPENAI_IMAGE_SIZE_RE.match(sz.strip())
+                if m:
+                    w, h = int(m.group("w")), int(m.group("h"))
+                    if w > 0 and h > 0:
+                        ratio = w / h
+                        aspect_slug = min(
+                            IMAGE_SLUG_TO_FLOAT.items(),
+                            key=lambda item: abs(ratio - item[1]),
+                        )[0]
+        if image_size is None:
+            image_size = _normalize_modern_image_size(
+                _read_obj(source, "imageSize", "image_size")
+            )
+        if image_size is None:
+            q = _read_obj(source, "quality")
+            if isinstance(q, str):
+                image_size = quality_map.get(q.strip().lower())
+    return aspect_slug, image_size
 
 
 def _extract_explicit_video_mode_and_res(request, raw_model: str) -> Tuple[Optional[str], Optional[str]]:
@@ -282,6 +387,23 @@ def resolve_model_name(model: str, request=None, model_config=None, images=None)
             f"[MODEL_RESOLVER] video model {model} mapping failed (target={resolved}), using the original model name"
         )
         return model
+    if model == "nano-banana-3" or model == "gemini-3.1-flash-image":
+        aspect_slug, image_size = _extract_modern_image_params(request)
+        if model == "nano-banana-3" or (aspect_slug and aspect_slug in ALL_IMAGE_SLUGS and aspect_slug not in {"landscape", "portrait", "square", "four-three", "three-four"}):
+            if not aspect_slug:
+                aspect_slug = _infer_aspect_ratio_from_images(images) or "landscape"
+            resolved = f"{model}-{aspect_slug}"
+            if image_size and image_size != "1k":
+                candidate = f"{resolved}-{image_size}"
+                if not model_config or candidate in model_config:
+                    resolved = candidate
+            if not model_config or resolved in model_config:
+                debug_logger.log_info(
+                    f"[MODEL_RESOLVER] modern image model mapped: {model} -> {resolved} "
+                    f"(aspect={aspect_slug}, imageSize={image_size or 'default'})"
+                )
+                return resolved
+
     return _resolve_upstream_model(
         model, request=request, model_config=model_config, images=images,
     )

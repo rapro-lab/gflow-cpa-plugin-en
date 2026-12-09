@@ -32,15 +32,16 @@ class DummyGeminiRequest:
 
 
 class TestGFlowModelDispatch(unittest.TestCase):
-    def test_catalog_strictly_six_active_models(self):
-        """Verify client catalog contains the 6 active core models (3 image + 3 video)."""
+    def test_catalog_strictly_seven_active_models(self):
+        """Verify client catalog contains the 7 active core models (4 image + 3 video)."""
         catalog = get_gflow_model_catalog()
-        self.assertEqual(len(catalog), 6, f"Expected 6 models, got {len(catalog)}")
-        
+        self.assertEqual(len(catalog), 7, f"Expected 7 models, got {len(catalog)}")
+
         expected_ids = {
             "gflow-nano-banana-pro",
             "gflow-nano-banana-2-lite",
             "gflow-nano-banana-2.1",
+            "gflow-nano-banana-3",
             "gflow-omni-1.2-flash",
             "gflow-omni-1.1-flash",
             "gflow-veo-3.1-lite",
@@ -50,7 +51,7 @@ class TestGFlowModelDispatch(unittest.TestCase):
 
         image_models = [m for m in catalog if m["type"] == "image"]
         video_models = [m for m in catalog if m["type"] == "video"]
-        self.assertEqual(len(image_models), 3)
+        self.assertEqual(len(image_models), 4)
         self.assertEqual(len(video_models), 3)
 
     def test_image_auto_dispatch_all_ratios_and_resolutions(self):
@@ -59,6 +60,7 @@ class TestGFlowModelDispatch(unittest.TestCase):
             ("gflow-nano-banana-pro", "gemini-3.0-pro-image"),
             ("gflow-nano-banana-2-lite", "gemini-3.1-flash-lite-image"),
             ("gflow-nano-banana-2.1", "gemini-3.1-flash-image"),
+            ("gflow-nano-banana-3", "nano-banana-3"),
         ]
         ratios = [
             ("16:9", "landscape"),
@@ -95,7 +97,28 @@ class TestGFlowModelDispatch(unittest.TestCase):
                     self.assertEqual(resolved_oai, expected)
                     count += 1
 
-        self.assertEqual(count, 45)
+        self.assertEqual(count, 60)
+
+        # Verify extended 9 ratios for Nano Banana 2.1 and Nano Banana 3
+        extended_ratios = [
+            ("3:2", "three-two"), ("2:3", "two-three"),
+            ("4:5", "four-five"), ("5:4", "five-four"),
+            ("21:9", "ultrawide"),
+            ("4:1", "four-one"), ("1:4", "one-four"),
+            ("8:1", "eight-one"), ("1:8", "one-eight"),
+        ]
+        for client_id, internal_base in [
+            ("gflow-nano-banana-2.1", "gemini-3.1-flash-image"),
+            ("gflow-nano-banana-3", "nano-banana-3"),
+        ]:
+            for req_ratio, ratio_slug in extended_ratios:
+                req_openai = DummyRequest(aspectRatio=req_ratio, imageSize="2K")
+                resolved = resolve_model_name(client_id, request=req_openai, model_config=MODEL_CONFIG)
+                self.assertEqual(resolved, f"{internal_base}-{ratio_slug}-2k")
+                self.assertIn(resolved, MODEL_CONFIG)
+        self.assertEqual(MODEL_CONFIG["nano-banana-3-portrait-2k"]["model_name"], "BELUGA_THINKING_MED")
+        self.assertEqual(MODEL_CONFIG["nano-banana-3-portrait-2k"]["native_image_resolution"], "2k")
+        self.assertNotIn("upsample", MODEL_CONFIG["nano-banana-3-portrait-2k"])
 
     def test_image_auto_dispatch_defaults(self):
         """When no parameters are passed, image models should default to 16:9 1K."""
@@ -103,6 +126,7 @@ class TestGFlowModelDispatch(unittest.TestCase):
             ("gflow-nano-banana-pro", "gemini-3.0-pro-image-landscape"),
             ("gflow-nano-banana-2-lite", "gemini-3.1-flash-lite-image-landscape"),
             ("gflow-nano-banana-2.1", "gemini-3.1-flash-image-landscape"),
+            ("gflow-nano-banana-3", "nano-banana-3-landscape"),
         ]
         for client_id, expected in defaults:
             resolved = resolve_model_name(client_id, request=None, model_config=MODEL_CONFIG)

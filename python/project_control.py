@@ -10,8 +10,9 @@ CONTROL_MODEL = "gflow-project-control"
 CURRENT_BINDING = contextvars.ContextVar("gflow_project_binding", default=None)
 BASE_MODELS = [
     ("gflow-nano-banana-pro", "image"), ("gflow-nano-banana-2-lite", "image"),
-    ("gflow-nano-banana-2.1", "image"), ("gflow-omni-1.2-flash", "video"),
-    ("gflow-omni-1.1-flash", "video"), ("gflow-veo-3.1-lite", "video"),
+    ("gflow-nano-banana-2.1", "image"), ("gflow-nano-banana-3", "image"),
+    ("gflow-omni-1.2-flash", "video"), ("gflow-omni-1.1-flash", "video"),
+    ("gflow-veo-3.1-lite", "video"),
 ]
 
 
@@ -107,19 +108,29 @@ def account_label(token):
 
 
 def model_capabilities(tokens=None):
+    from flow_adapter_2026 import ALL_IMAGE_ASPECTS, CLASSIC_IMAGE_ASPECTS, IMAGE_MAX_BATCH_COUNT
     from src.core.account_tiers import get_paygate_tier_rank
     rank = max((get_paygate_tier_rank(getattr(t, "user_paygate_tier", None)) for t in (tokens or [])), default=0)
     sizes = ["1K", "2K", "4K"][:rank + 1]
     result = []
     for model, kind in BASE_MODELS:
+        aspects = (
+            list(ALL_IMAGE_ASPECTS)
+            if model in {"gflow-nano-banana-2.1", "gflow-nano-banana-3"}
+            else (list(CLASSIC_IMAGE_ASPECTS) if kind == "image" else ["16:9", "9:16"])
+        )
         metadata = {
             "id": model, "kind": kind, "maxReferences": 10 if kind == "image" else 3,
-            "aspects": ["1:1", "16:9", "9:16", "4:3", "3:4"] if kind == "image" else ["16:9", "9:16"],
+            "aspects": aspects,
             "imageSizes": sizes if kind == "image" else [],
             "durations": [],
         }
+        if kind == "image":
+            metadata["maxOutputs"] = IMAGE_MAX_BATCH_COUNT
         if model == "gflow-nano-banana-2.1":
             metadata["thinkingLevels"] = ["minimal", "low", "medium", "high"]
+        elif model == "gflow-nano-banana-3":
+            metadata["thinkingLevels"] = ["low", "medium", "high"]
         if kind == "video":
             if "omni-1.2" in model:
                 durations = list(range(3, 16))

@@ -315,6 +315,85 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err_chunks[0]["status"], 400)
         self.assertIn("gflow-nano-banana-2.1", err_chunks[0]["error"])
 
+    async def test_nano_banana_3_aspects_native_2k_and_batch_count(self):
+        import json as _json
+        from flow_adapter_2026 import (
+            IMAGE_ASPECT_SPECS,
+            normalize_image_count,
+            request_options_scope,
+        )
+        from src.services.generation_handler import MODEL_CONFIG, GenerationHandler
+
+        self.assertEqual(normalize_image_count(None), 1)
+        self.assertEqual(normalize_image_count(4), 4)
+        for bad in (0, 5, -1, "abc", True):
+            with self.assertRaises(ValueError):
+                normalize_image_count(bad)
+
+        client = DummyClient(None)
+        self.assertIn("BELUGA_THINKING_MED", client.CURRENT_IMAGE_MODELS)
+        for _, _, flow_enum, proto_int, _ in IMAGE_ASPECT_SPECS:
+            self.assertEqual(client._map_frontend_image_aspect_ratio(flow_enum), proto_int)
+
+        with request_options_scope({"thinking_level": "medium", "count": 4}) as opts:
+            opts["active_image_resolution"] = "2k"
+            arg = client._build_frontend_image_generation_argument(
+                project_id="11111111-1111-1111-1111-111111111111",
+                prompt="batch test",
+                model_name="BELUGA_THINKING_MED",
+                aspect_ratio="IMAGE_ASPECT_RATIO_ULTRAWIDE",
+                recaptcha_token="tok",
+                session_id="sess",
+            )
+        reqs = arg[1]
+        self.assertEqual(len(reqs), 4)
+        self.assertEqual(len({r[3] for r in reqs}), 4)
+        self.assertEqual(len({r[13] for r in reqs}), 4)
+        for r in reqs:
+            self.assertEqual(r[4], 10)  # 21:9 ULTRAWIDE
+            self.assertEqual(r[5], "BELUGA_THINKING_MED")
+            self.assertEqual(r[14], 3)  # medium
+            self.assertEqual(r[17], 2)  # native 2k
+
+        # Batch handler emits all 4 images in both non-stream and stream modes.
+        handler = DummyHandler.__new__(DummyHandler)
+        handler.file_cache = SimpleNamespace(
+            download_and_cache=AsyncMock(side_effect=["img1.png", "img2.png", "img3.png", "img4.png"]),
+            cache_base64_image=AsyncMock(),
+        )
+        handler.flow_client = SimpleNamespace(upsample_image=AsyncMock())
+        handler._get_base_url = lambda _rs: "/v0/management/plugins/gflow/api"
+
+        async def fake_super_nonstream(token, project_id, model_config, prompt, images, stream, **kwargs):
+            opts = kwargs  # unused
+            _ = opts
+            from flow_adapter_2026 import CURRENT_REQUEST_OPTIONS
+            req_opts = CURRENT_REQUEST_OPTIONS.get()
+            req_opts["generated_media"] = [
+                {"media_id": f"mid-{i}", "url": f"https://flow-content.google/image/mid-{i}"}
+                for i in range(1, 5)
+            ]
+            yield _json.dumps({
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "![Generated Image](https://flow-content.google/image/mid-1)"}, "finish_reason": "stop"}],
+            })
+
+        nb3_2k = MODEL_CONFIG["nano-banana-3-ultrawide-2k"]
+        with patch.object(GenerationHandler, "_handle_image_generation", side_effect=fake_super_nonstream):
+            with request_options_scope({"thinking_level": "high", "count": 4}) as opts:
+                chunks = [
+                    c async for c in handler._handle_image_generation(
+                        SimpleNamespace(id=1, user_paygate_tier="PAYGATE_TIER_ONE"),
+                        "proj-1", nb3_2k, "prompt", None, False,
+                    )
+                ]
+        parsed = _json.loads(chunks[0])
+        content = parsed["choices"][0]["message"]["content"]
+        for i in range(1, 5):
+            self.assertIn(f"![Generated Image {i}](", content)
+        self.assertEqual([m["media_id"] for m in opts["generated_images"]], ["mid-1", "mid-2", "mid-3", "mid-4"])
+
 
 if __name__ == "__main__":
     unittest.main()
