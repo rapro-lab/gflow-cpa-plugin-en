@@ -516,6 +516,27 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("generation type disabled",messages[-1]["error"]["message"])
         self.assertIsNone(CURRENT_BINDING.get())
 
+    async def test_create_project_prefers_paid_account_for_nano_banana_3(self):
+        free_token = self.token.model_copy(
+            update={"st": "synthetic-free", "email": "free@example.invalid", "credits": 50, "user_paygate_tier": "PAYGATE_TIER_NOT_PAID"}
+        )
+        free_token.id = await self.db.add_token(free_token)
+        paid_token = self.token.model_copy(
+            update={"st": "synthetic-paid", "email": "paid@example.invalid", "credits": 910, "user_paygate_tier": "PAYGATE_TIER_ONE"}
+        )
+        paid_token.id = await self.db.add_token(paid_token)
+        self.manager.get_active_tokens = AsyncMock(return_value=[free_token, paid_token])
+        self.balancer.select_token = AsyncMock(return_value=paid_token)
+        value, project = await self.create(preferredModel="gflow-nano-banana-3")
+        self.assertEqual(project["state"], "ready")
+        self.balancer.select_token.assert_awaited_once_with(
+            for_image_generation=True,
+            for_video_generation=False,
+            model="nano-banana-3-portrait-2k",
+            reserve=False,
+            track_pending=False,
+        )
+
 class WorkerProjectContextTest(unittest.IsolatedAsyncioTestCase):
     def worker(self):
         saved = sys.stdout

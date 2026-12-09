@@ -93,6 +93,7 @@ class GFlowService:
         self.initialized = False
         self.initialization_lock = asyncio.Lock()
         self.account_validation_failures = {}
+        self._tier_reconcile_task = None
 
     async def initialize(self):
         async with self.initialization_lock:
@@ -168,12 +169,56 @@ class GFlowService:
         # Register handler into routes module so normalization works
         routes.set_generation_handler(self.generation_handler)
         self.token_manager.start_protocol_refresher()
+        self._tier_reconcile_task = asyncio.create_task(
+            self._reconcile_account_tiers_on_startup()
+        )
 
         self.initialized = True
         sys.stderr.write(f"[GFlowService] Initialized. DB={self.db_path}, Accounts={len(tokens)}\n")
         sys.stderr.flush()
 
+    async def _reconcile_account_tiers_on_startup(self):
+        """Re-read active accounts' real Flow paygate tiers without delaying startup."""
+        try:
+            tokens = await self.token_manager.get_all_tokens()
+            for token in tokens:
+                if not getattr(token, "is_active", False):
+                    continue
+                if not str(getattr(token, "google_cookies", "") or "").strip():
+                    continue
+                try:
+                    info = await self.flow_client.get_credits(
+                        getattr(token, "at", ""),
+                        google_cookies=token.google_cookies,
+                        token_id=token.id,
+                    )
+                    tier = info.get("userPaygateTier")
+                    credits = info.get("credits")
+                    updates = {}
+                    if tier and tier != getattr(token, "user_paygate_tier", None):
+                        updates["user_paygate_tier"] = tier
+                    if isinstance(credits, int) and credits != getattr(token, "credits", None):
+                        updates["credits"] = credits
+                    if updates:
+                        await self.db.update_token(token.id, **updates)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
     async def shutdown(self):
+        task = self._tier_reconcile_task
+        self._tier_reconcile_task = None
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
         if self.token_manager is not None:
             await self.token_manager.stop_protocol_refresher()
 
@@ -547,8 +592,8 @@ class GFlowService:
                 resolution=resolution,
                 model_key=model_key,
                 user_paygate_tier=str(
-                    getattr(token, "user_paygate_tier", "PAYGATE_TIER_ONE")
-                    or "PAYGATE_TIER_ONE"
+                    getattr(token, "user_paygate_tier", "PAYGATE_TIER_NOT_PAID")
+                    or "PAYGATE_TIER_NOT_PAID"
                 ),
                 token_id=token.id,
                 token_video_concurrency=getattr(token, "video_concurrency", None),

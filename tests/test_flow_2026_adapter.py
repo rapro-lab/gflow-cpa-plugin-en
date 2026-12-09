@@ -394,6 +394,48 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"![Generated Image {i}](", content)
         self.assertEqual([m["media_id"] for m in opts["generated_images"]], ["mid-1", "mid-2", "mid-3", "mid-4"])
 
+    async def test_nzlxg_paygate_tier_decoding_and_free_thinking_guard(self):
+        from flow_adapter_2026 import request_options_scope
+        from src.services.generation_handler import MODEL_CONFIG
+
+        client = DummyClient(None)
+        # Observed free account nzlxg payload: 50 credits, tier=3 (NOT_PAID), sku=8, serviceTier=1 (FREE).
+        client._current_rpc = AsyncMock(
+            return_value=[50, 3, 8, 1, None, 50, [1796836959, 345431000]]
+        )
+        free_res = await client.get_credits(google_cookies="SID=fake")
+        self.assertEqual(free_res["credits"], 50)
+        self.assertEqual(free_res["userPaygateTier"], "PAYGATE_TIER_NOT_PAID")
+
+        # Paid Pro account (tier=1, serviceTier=2) and Ultra (tier=2, serviceTier=3).
+        client._current_rpc = AsyncMock(return_value=[910, 1, 1, 2, None, 910])
+        pro_res = await client.get_credits(google_cookies="SID=fake")
+        self.assertEqual(pro_res["userPaygateTier"], "PAYGATE_TIER_ONE")
+
+        client._current_rpc = AsyncMock(return_value=[6000, 2, 2, 3, None, 6000])
+        ultra_res = await client.get_credits(google_cookies="SID=fake")
+        self.assertEqual(ultra_res["userPaygateTier"], "PAYGATE_TIER_TWO")
+
+        # Minimal synthetic response preserves backward compatibility.
+        client._current_rpc = AsyncMock(return_value=[12])
+        legacy_res = await client.get_credits(google_cookies="SID=fake")
+        self.assertEqual(legacy_res["userPaygateTier"], "PAYGATE_TIER_ONE")
+
+        # Nano Banana 3 rejects high/low thinking_level when token is known free tier.
+        handler = DummyHandler.__new__(DummyHandler)
+        handler._mark_generation_failed = lambda *args, **kwargs: None
+        handler._create_error_response = lambda msg, status_code=400: {"error": msg, "status": status_code}
+        nb3_1k = MODEL_CONFIG["nano-banana-3-portrait"]
+        with request_options_scope({"thinking_level": "high"}):
+            err_chunks = [
+                c async for c in handler._handle_image_generation(
+                    SimpleNamespace(id=5, user_paygate_tier="PAYGATE_TIER_NOT_PAID"),
+                    "proj-1", nb3_1k, "prompt", None, False,
+                )
+            ]
+        self.assertEqual(err_chunks[0]["status"], 403)
+        self.assertIn("paid Google Flow account", err_chunks[0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

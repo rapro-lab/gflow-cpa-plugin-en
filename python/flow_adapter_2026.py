@@ -654,6 +654,63 @@ class Flow2026ClientMixin:
         return argument
 
     @staticmethod
+    def _resolve_nzlxg_paygate_tier(values: List[Any], credits: int) -> str:
+        """Decode Google Flow nzlxg tier enums instead of guessing from credits > 0."""
+        tier_code = (
+            values[1]
+            if len(values) > 1 and isinstance(values[1], int) and not isinstance(values[1], bool)
+            else None
+        )
+        service_tier = (
+            values[3]
+            if len(values) > 3 and isinstance(values[3], int) and not isinstance(values[3], bool)
+            else None
+        )
+        # Flow boq_1.js s0a map: 1=ONE, 2=TWO, 3=NOT_PAID, 4=UNSUBSCRIBED_WITH_CREDITS, 5=ZERO.
+        if tier_code == 1:
+            return "PAYGATE_TIER_ONE"
+        if tier_code == 2:
+            return "PAYGATE_TIER_TWO"
+        if tier_code in (3, 4, 5):
+            return "PAYGATE_TIER_NOT_PAID"
+        if service_tier == 2:
+            return "PAYGATE_TIER_ONE"
+        if service_tier == 3:
+            return "PAYGATE_TIER_TWO"
+        if service_tier == 1:
+            return "PAYGATE_TIER_NOT_PAID"
+        if tier_code in (6, 7, 8):
+            return "PAYGATE_TIER_ONE"
+        return "PAYGATE_TIER_ONE" if credits > 0 else "PAYGATE_TIER_NOT_PAID"
+
+    async def get_credits(
+        self,
+        at: str = "",
+        google_cookies: Optional[str] = None,
+        token_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        payload = await self._current_rpc(
+            rpc_id="nzlxg",
+            argument=[],
+            google_cookies=google_cookies,
+            token_id=token_id,
+        )
+        values = payload if isinstance(payload, list) else []
+        credits = next(
+            (
+                int(value)
+                for value in values
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            ),
+            0,
+        )
+        return {
+            "credits": credits,
+            "userPaygateTier": self._resolve_nzlxg_paygate_tier(values, credits),
+            "frontendRpc": "nzlxg",
+        }
+
+    @staticmethod
     def _frontend_video_resolution(resolution: Optional[str]) -> Optional[int]:
         normalized = str(resolution or "").strip().upper()
         if not normalized:
@@ -1260,6 +1317,19 @@ class Flow2026HandlerMixin:
                 self._mark_generation_failed(kwargs.get("generation_result"), err)
                 yield self._create_error_response(err, status_code=400)
                 return
+            if cfg.get("model_name") == "BELUGA_THINKING_MED" and thinking_level in ("low", "high"):
+                raw_tier = getattr(token, "user_paygate_tier", None)
+                if raw_tier:
+                    from src.core.account_tiers import normalize_user_paygate_tier
+
+                    if normalize_user_paygate_tier(raw_tier) == "PAYGATE_TIER_NOT_PAID":
+                        err = (
+                            f"thinking_level='{thinking_level}' on gflow-nano-banana-3 (Nano Banana 3) "
+                            "requires a paid Google Flow account (Pro or Ultra)"
+                        )
+                        self._mark_generation_failed(kwargs.get("generation_result"), err)
+                        yield self._create_error_response(err, status_code=403)
+                        return
         img_list = list(images or [])
         ref_ids = (opts or {}).get("media_ids") or []
         if ref_ids:

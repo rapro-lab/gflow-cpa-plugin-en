@@ -357,8 +357,41 @@ class ProjectControl:
             submitted = False
             try:
                 kind = dict(BASE_MODELS)[request["preferredModel"]]
-                token = await self.service.load_balancer.select_token(for_image_generation=kind=="image", for_video_generation=kind=="video",
-                                                                      model=request["preferredModel"], reserve=False, track_pending=False)
+                paid_hint_models = {
+                    "gflow-nano-banana-3": "nano-banana-3-portrait-2k",
+                    "gflow-nano-banana-2.1": "gemini-3.1-flash-image-portrait-2k",
+                    "gflow-nano-banana-pro": "gemini-3.0-pro-image-portrait-2k",
+                }
+                preferred_model = request["preferredModel"]
+                selection_model = preferred_model
+                paid_hint = paid_hint_models.get(preferred_model)
+                if paid_hint:
+                    from src.core.account_tiers import get_paygate_tier_rank
+
+                    get_active = getattr(getattr(self.service, "token_manager", None), "get_active_tokens", None)
+                    active_tokens = await get_active() if callable(get_active) else []
+                    if any(
+                        isinstance(getattr(t, "user_paygate_tier", None), str)
+                        and get_paygate_tier_rank(t.user_paygate_tier) >= 1
+                        and getattr(t, "image_enabled", True)
+                        for t in (active_tokens or [])
+                    ):
+                        selection_model = paid_hint
+                token = await self.service.load_balancer.select_token(
+                    for_image_generation=kind == "image",
+                    for_video_generation=kind == "video",
+                    model=selection_model,
+                    reserve=False,
+                    track_pending=False,
+                )
+                if token is None and selection_model != preferred_model:
+                    token = await self.service.load_balancer.select_token(
+                        for_image_generation=kind == "image",
+                        for_video_generation=kind == "video",
+                        model=preferred_model,
+                        reserve=False,
+                        track_pending=False,
+                    )
                 if token is None:
                     raise ProjectControlError("project_account_unavailable", "No Google Flow account available; sign in and sync, then create a project", 503)
                 fingerprint = account_fingerprint(token)
