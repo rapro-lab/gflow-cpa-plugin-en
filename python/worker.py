@@ -545,7 +545,7 @@ class GFlowService:
 
         await self.initialize()
 
-        from project_control import CURRENT_BINDING
+        from project_control import BoundLoadBalancer, CURRENT_BINDING
 
         tier_model = model_key or (
             "veo_3_1_upsampler_4k"
@@ -567,7 +567,12 @@ class GFlowService:
             if wanted_token is not None and int(wanted_token) != int(binding["token_id"]):
                 fail("project_account_conflict", "The upscale account does not match the project owner")
                 return
-            token = await self.load_balancer.select_token(
+            bound_balancer = (
+                self.load_balancer
+                if isinstance(self.load_balancer, BoundLoadBalancer)
+                else BoundLoadBalancer(self.load_balancer, self.token_manager)
+            )
+            token = await bound_balancer.select_token(
                 for_video_generation=True,
                 model=tier_model,
                 reserve=False,

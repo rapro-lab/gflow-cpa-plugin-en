@@ -538,7 +538,6 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_upscale_uses_bound_account_and_project_not_active_first_token(self):
-        from project_control import BoundLoadBalancer
         from worker import GFlowService
 
         other_token = self.token.model_copy(
@@ -568,7 +567,8 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
         worker.initialized = True
         worker.db = self.db
         worker.token_manager = self.manager
-        worker.load_balancer = BoundLoadBalancer(self.balancer, self.manager)
+        # Match real GFlowService._initialize() where worker.load_balancer is the raw LoadBalancer.
+        worker.load_balancer = self.balancer
         worker.project_control = self.control
         worker.flow_client = SimpleNamespace(upsample_video=fake_upsample, get_media=fake_get_media)
         worker.initialize = AsyncMock()
