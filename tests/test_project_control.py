@@ -537,6 +537,113 @@ class ProjectPersistenceTest(unittest.IsolatedAsyncioTestCase):
             track_pending=False,
         )
 
+    async def test_upscale_uses_bound_account_and_project_not_active_first_token(self):
+        from project_control import BoundLoadBalancer
+        from worker import GFlowService
+
+        other_token = self.token.model_copy(
+            update={"st": "synthetic-other", "email": "other@example.invalid", "current_project_id": "pool-proj-1"}
+        )
+        other_token.id = await self.db.add_token(other_token)
+        owner_token = self.token.model_copy(
+            update={"st": "synthetic-owner", "email": "owner2@example.invalid", "current_project_id": "pool-proj-4"}
+        )
+        owner_token.id = await self.db.add_token(owner_token)
+        # create() picks owner_token and binds self.remote_id (a cutflow project != pool-proj-4)
+        self.balancer.select_token = AsyncMock(return_value=owner_token)
+        value, project = await self.create(preferredModel="gflow-omni-1.2-flash")
+        self.assertEqual(project["state"], "ready")
+
+        messages = []
+        upsample_calls = []
+
+        async def fake_upsample(**kwargs):
+            upsample_calls.append(kwargs)
+            return {"operations": [{"operation": {"name": "vid-1_upsampled"}}]}
+
+        async def fake_get_media(*args, **kwargs):
+            return {"video": {"fifeUrl": "https://flow-content.google/video/vid-1_upsampled"}}
+
+        worker = GFlowService.__new__(GFlowService)
+        worker.initialized = True
+        worker.db = self.db
+        worker.token_manager = self.manager
+        worker.load_balancer = BoundLoadBalancer(self.balancer, self.manager)
+        worker.project_control = self.control
+        worker.flow_client = SimpleNamespace(upsample_video=fake_upsample, get_media=fake_get_media)
+        worker.initialize = AsyncMock()
+        worker.send_line = messages.append
+        self.manager.get_active_tokens = AsyncMock(return_value=[other_token, owner_token])
+        self.balancer.select_token.reset_mock()
+
+        await worker.handle_chat_completion("bound-upscale", {
+            "model": "gflow-upscale-1080p",
+            "stream": False,
+            "video_media_id": "vid-1",
+            "aspect_ratio": "9:16",
+            "gflow_workspace_id": value["workspaceId"],
+            "gflow_project_id": self.remote_id,
+            "gflow_instance_id": self.control.instance_id,
+        })
+        self.assertEqual(len(upsample_calls), 1)
+        self.assertEqual(upsample_calls[0]["token_id"], owner_token.id)
+        self.assertEqual(upsample_calls[0]["project_id"], self.remote_id)
+        self.balancer.select_token.assert_not_awaited()
+        self.assertFalse(any("error" in m for m in messages), messages)
+
+    async def test_unbound_upscale_resolves_task_owner_and_media_project(self):
+        from worker import GFlowService
+
+        other_token = self.token.model_copy(
+            update={"st": "synthetic-other-u", "email": "otheru@example.invalid", "current_project_id": "pool-proj-1"}
+        )
+        other_token.id = await self.db.add_token(other_token)
+        owner_token = self.token.model_copy(
+            update={"st": "synthetic-owner-u", "email": "owneru@example.invalid", "current_project_id": "pool-proj-4"}
+        )
+        owner_token.id = await self.db.add_token(owner_token)
+
+        async with self.db._connect(write=True) as conn:
+            await conn.execute(
+                "INSERT INTO tasks (task_id, token_id, model, prompt, status) VALUES (?, ?, ?, ?, ?)",
+                ("vid-unbound-1", owner_token.id, "macaron_cookie_r2v_10s", "p", "completed"),
+            )
+            await conn.commit()
+
+        upsample_calls = []
+
+        async def fake_upsample(**kwargs):
+            upsample_calls.append(kwargs)
+            return {"operations": [{"operation": {"name": "vid-unbound-1_upsampled"}}]}
+
+        async def fake_get_media(*args, **kwargs):
+            if str(kwargs.get("media_name") or (args[1] if len(args) > 1 else "")) == "vid-unbound-1":
+                return {"projectId": "actual-flow-proj-4"}
+            return {"video": {"fifeUrl": "https://flow-content.google/video/vid-unbound-1_upsampled"}}
+
+        messages = []
+        worker = GFlowService.__new__(GFlowService)
+        worker.initialized = True
+        worker.db = self.db
+        worker.token_manager = self.manager
+        worker.load_balancer = self.balancer
+        worker.project_control = self.control
+        worker.flow_client = SimpleNamespace(upsample_video=fake_upsample, get_media=fake_get_media)
+        worker.initialize = AsyncMock()
+        worker.send_line = messages.append
+        self.manager.get_active_tokens = AsyncMock(return_value=[other_token, owner_token])
+
+        await worker.handle_chat_completion("unbound-upscale", {
+            "model": "gflow-upscale-1080p",
+            "stream": False,
+            "video_media_id": "vid-unbound-1",
+            "aspect_ratio": "9:16",
+        })
+        self.assertEqual(len(upsample_calls), 1)
+        self.assertEqual(upsample_calls[0]["token_id"], owner_token.id)
+        self.assertEqual(upsample_calls[0]["project_id"], "actual-flow-proj-4")
+        self.assertFalse(any("error" in m for m in messages), messages)
+
 class WorkerProjectContextTest(unittest.IsolatedAsyncioTestCase):
     def worker(self):
         saved = sys.stdout

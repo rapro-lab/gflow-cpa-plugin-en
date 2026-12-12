@@ -545,22 +545,103 @@ class GFlowService:
 
         await self.initialize()
 
-        active_tokens = await self.token_manager.get_active_tokens()
-        if not active_tokens:
-            fail("no_account", "no active account available for upscale")
-            return
+        from project_control import CURRENT_BINDING
 
-        wanted_token = params.get("token_id")
-        token = active_tokens[0]
-        if wanted_token is not None:
-            for candidate in active_tokens:
-                if int(getattr(candidate, "id", 0) or 0) == int(wanted_token):
-                    token = candidate
-                    break
+        tier_model = model_key or (
+            "veo_3_1_upsampler_4k"
+            if "4K" in str(resolution or "").upper()
+            else "veo_3_1_upsampler_1080p"
+            if "1080P" in str(resolution or "").upper()
+            else None
+        )
+        binding = CURRENT_BINDING.get()
+        token = None
+        project_id = str(params.get("project_id") or "").strip()
 
-        project_id = str(params.get("project_id") or "").strip() or str(
-            getattr(token, "current_project_id", "") or ""
-        ).strip()
+        if binding is not None:
+            bound_project = str(binding.get("flow_project_id") or "").strip()
+            if project_id and bound_project and project_id != bound_project:
+                fail("project_binding_conflict", "The project's Google Flow id does not match the stored binding")
+                return
+            wanted_token = params.get("token_id")
+            if wanted_token is not None and int(wanted_token) != int(binding["token_id"]):
+                fail("project_account_conflict", "The upscale account does not match the project owner")
+                return
+            token = await self.load_balancer.select_token(
+                for_video_generation=True,
+                model=tier_model,
+                reserve=False,
+                track_pending=False,
+            )
+            if not token:
+                fail("no_account", "no active account available for upscale")
+                return
+            project_id = project_id or bound_project
+        else:
+            active_tokens = await self.token_manager.get_active_tokens()
+            if not active_tokens:
+                fail("no_account", "no active account available for upscale")
+                return
+
+            wanted_token = params.get("token_id")
+            if wanted_token is None and getattr(self, "db", None) is not None and hasattr(self.db, "get_task"):
+                try:
+                    task = await self.db.get_task(media_id)
+                except Exception:
+                    task = None
+                if task is not None and getattr(task, "token_id", None) is not None:
+                    wanted_token = task.token_id
+
+            if wanted_token is not None:
+                candidate = next(
+                    (
+                        item
+                        for item in active_tokens
+                        if int(getattr(item, "id", 0) or 0) == int(wanted_token)
+                    ),
+                    None,
+                )
+                if candidate is None:
+                    fail("no_account", f"owning account token={wanted_token} is not active for upscale")
+                    return
+                if tier_model:
+                    from src.core.account_tiers import supports_model_for_tier, get_paygate_tier_label, get_required_paygate_tier_for_model
+
+                    if not supports_model_for_tier(tier_model, getattr(candidate, "user_paygate_tier", None)):
+                        req_tier = get_required_paygate_tier_for_model(tier_model)
+                        fail(
+                            "account_tier_too_low",
+                            f"Upscale requires a {get_paygate_tier_label(req_tier)} account",
+                        )
+                        return
+                ensure_valid = getattr(self.token_manager, "ensure_valid_token", None)
+                token = await ensure_valid(candidate) if callable(ensure_valid) else candidate
+            else:
+                token = await self.load_balancer.select_token(
+                    for_video_generation=True,
+                    model=tier_model,
+                    reserve=False,
+                    track_pending=False,
+                )
+
+            if not token:
+                fail("no_account", "no usable account available for upscale")
+                return
+
+            if not project_id and getattr(self, "flow_client", None) is not None and hasattr(self.flow_client, "get_media"):
+                try:
+                    media_info = await self.flow_client.get_media(
+                        at=token.at,
+                        media_name=media_id,
+                        google_cookies=getattr(token, "google_cookies", None),
+                        token_id=token.id,
+                    )
+                    if isinstance(media_info, dict):
+                        project_id = str(media_info.get("projectId") or "").strip()
+                except Exception:
+                    project_id = ""
+
+        project_id = project_id or str(getattr(token, "current_project_id", "") or "").strip()
         if not project_id:
             fail("invalid_request", "project_id is required (token has no bound project)")
             return
