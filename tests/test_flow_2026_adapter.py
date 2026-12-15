@@ -436,6 +436,90 @@ class SafetyAndConfigReloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err_chunks[0]["status"], 403)
         self.assertIn("paid Google Flow account", err_chunks[0]["error"])
 
+    async def test_ogiZ0b_asb_url_resolution_via_as29s_and_fallback(self):
+        from flow_adapter_2026 import request_options_scope
+
+        asb_url = "https://lh3.googleusercontent.com/asb/AEOJRHdemo123"
+        cdn_url = "https://flow-content.google/image/mid-asb?Expires=9999999999&Signature=abc"
+        payload_20261215 = [
+            [
+                [
+                    "mid-asb",
+                    None,
+                    "wf-asb",
+                    None,
+                    None,
+                    [None, None, None, None, None, asb_url],
+                    [[None, 1, None, None, None, None, 1, "mug", 38, None, None, "wf-asb", None, asb_url], None, [1530, 2720], None, None, [asb_url]],
+                ]
+            ],
+            [["wf-asb", None, None, ["Title"]]],
+        ]
+        normalized = DummyClient._normalize_frontend_image_generation_response(payload_20261215)
+        self.assertEqual(normalized["media"][0]["name"], "mid-asb")
+        self.assertEqual(normalized["media"][0]["image"]["generatedImage"]["fifeUrl"], asb_url)
+
+        with self.assertRaisesRegex(RuntimeError, r"no downloadable media \(shape="):
+            DummyClient._normalize_frontend_image_generation_response([[], []])
+        with self.assertRaisesRegex(RuntimeError, r"PUBLIC_ERROR_UNSAFE_GENERATION"):
+            DummyClient._normalize_frontend_image_generation_response([[], [["PUBLIC_ERROR_UNSAFE_GENERATION"]]])
+
+        client = DummyClient(None)
+        client._frontend_cookie = AsyncMock(return_value="SID=1")
+        client._resolve_flow_frontend_cookie_storage = AsyncMock(return_value="SID=1")
+        client._get_recaptcha_token = AsyncMock(return_value=("recap", "b1"))
+        client._notify_browser_captcha_request_finished = AsyncMock()
+        client._current_rpc = AsyncMock(return_value=payload_20261215)
+        client.get_media = AsyncMock(
+            side_effect=[
+                RuntimeError("Flow frontend RPC rejected: rpc=as29s, code=[5]"),
+                {"image": {"generatedImage": {"fifeUrl": cdn_url}}},
+            ]
+        )
+
+        with request_options_scope({"active_image_resolution": "1k"}) as opts:
+            res, _, _ = await client.generate_image(
+                at="",
+                project_id="proj-1",
+                prompt="mug",
+                model_name="BELUGA_THINKING_MED",
+                aspect_ratio="IMAGE_ASPECT_RATIO_PORTRAIT",
+                token_id=4,
+                google_cookies="SID=1",
+            )
+        self.assertEqual(res["media"][0]["image"]["generatedImage"]["fifeUrl"], cdn_url)
+        self.assertEqual(opts["generated_media"][0]["url"], cdn_url)
+        self.assertEqual(client.get_media.await_count, 2)
+
+        # Fallback rewrites lh3.googleusercontent.com -> flow.google.com/...=s0 when as29s fails.
+        client.get_media = AsyncMock(side_effect=RuntimeError("boom"))
+        res_fb, _, _ = await client.generate_image(
+            at="",
+            project_id="proj-1",
+            prompt="mug",
+            model_name="BELUGA_THINKING_MED",
+            aspect_ratio="IMAGE_ASPECT_RATIO_PORTRAIT",
+            token_id=4,
+            google_cookies="SID=1",
+        )
+        self.assertEqual(
+            res_fb["media"][0]["image"]["generatedImage"]["fifeUrl"],
+            "https://flow.google.com/asb/AEOJRHdemo123=s0",
+        )
+
+    def test_should_count_token_error_skips_non_account_failures(self):
+        handler = DummyHandler.__new__(DummyHandler)
+        for msg in (
+            "Flow frontend image RPC returned no downloadable media (shape=[[], []])",
+            "Flow frontend RPC rejected: rpc=ogiZ0b, error=PUBLIC_ERROR_MODEL_ACCESS_DENIED",
+            "Flow frontend RPC rejected: rpc=ogiZ0b, error=PUBLIC_ERROR_UNSAFE_GENERATION",
+        ):
+            self.assertFalse(handler._should_count_token_error(RuntimeError(msg)), msg)
+        self.assertTrue(handler._should_count_token_error(RuntimeError("Connection reset by peer")))
+        self.assertFalse(
+            handler._should_count_token_error(RuntimeError("Failed to obtain reCAPTCHA token"))
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

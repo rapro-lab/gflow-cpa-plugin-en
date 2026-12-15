@@ -7,10 +7,13 @@ routing, mediaId reuse, resolution enum alignment, and granular
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import asyncio
+import base64
 import hashlib
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 
 CURRENT_REQUEST_OPTIONS: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
@@ -592,6 +595,89 @@ class Flow2026ClientMixin:
     CURRENT_IMAGE_MODELS = frozenset({"BELUGA", "BELUGA_THINKING_MED", "HARBOR_SEAL", "GEM_PIX_2"})
 
     @staticmethod
+    def _is_fife_asb_url(url: str) -> bool:
+        try:
+            parsed = urlsplit(str(url or "").strip())
+        except ValueError:
+            return False
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme == "https" and (
+            host.endswith("googleusercontent.com") or host == "flow.google.com"
+        ) and parsed.path.startswith("/asb/")
+
+    @classmethod
+    def _rewrite_fife_asb_url(cls, url: str, option: str = "s0") -> str:
+        """Rewrite ``lh3.googleusercontent.com/asb/...`` to ``flow.google.com/asb/...=s0``."""
+        text = str(url or "").strip()
+        if not text:
+            return ""
+        try:
+            parsed = urlsplit(text)
+        except ValueError:
+            return text
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not parsed.path.startswith("/asb/"):
+            return text
+        if not (host.endswith("googleusercontent.com") or host == "flow.google.com"):
+            return text
+        path = parsed.path
+        if option and not re.search(r"=[A-Za-z0-9,_-]+$", path):
+            path = f"{path}={option}"
+        return urlunsplit((parsed.scheme, "flow.google.com", path, parsed.query, parsed.fragment))
+
+    @classmethod
+    def _find_frontend_image_url(cls, value: Any) -> str:
+        """Find a Flow image URL (``flow-content.google/image/...`` or FIFE ``/asb/...``)."""
+        direct = cls._find_flow_content_url(value, "image")
+        if direct:
+            return direct
+        if isinstance(value, str):
+            return value if cls._is_fife_asb_url(value) else ""
+        if isinstance(value, list):
+            for item in value:
+                found = cls._find_frontend_image_url(item)
+                if found:
+                    return found
+        elif isinstance(value, dict):
+            for item in value.values():
+                found = cls._find_frontend_image_url(item)
+                if found:
+                    return found
+        return ""
+
+    @classmethod
+    def _normalize_frontend_image_generation_response(cls, payload: Any) -> Dict[str, Any]:
+        """Accept both legacy ``flow-content.google/image/`` and 2026-12 FIFE ``/asb/`` URLs."""
+        media_items = (
+            payload[0]
+            if isinstance(payload, list) and payload and isinstance(payload[0], list)
+            else []
+        )
+        media: List[Dict[str, Any]] = []
+        for item in media_items:
+            if not isinstance(item, list) or not item:
+                continue
+            media_id = str(item[0] or "").strip()
+            image_url = cls._find_frontend_image_url(item)
+            if media_id and image_url:
+                media.append(
+                    {
+                        "name": media_id,
+                        "image": {"generatedImage": {"fifeUrl": image_url}},
+                    }
+                )
+        if not media:
+            code = cls._extract_frontend_rpc_error_code(payload) or _find_public_error_code(payload)
+            if code:
+                _, desc, _ = classify_public_error(code)
+                raise RuntimeError(f"{desc} [{code}]")
+            shape = _summarize_payload_shape(payload)
+            raise RuntimeError(
+                f"Flow frontend image RPC returned no downloadable media (shape={shape})"
+            )
+        return {"media": media, "frontendRpc": "ogiZ0b"}
+
+    @staticmethod
     def _map_frontend_image_aspect_ratio(aspect_ratio: str) -> int:
         key = str(aspect_ratio or "").strip().upper()
         if key in FRONTEND_IMAGE_ASPECT_PROTO_MAP:
@@ -937,8 +1023,70 @@ class Flow2026ClientMixin:
             )
         return media_id
 
+    async def _resolve_public_image_item_url(
+        self,
+        item: Dict[str, Any],
+        *,
+        google_cookies: Optional[str],
+        token_id: Optional[int],
+        project_id: Optional[str],
+    ) -> None:
+        if not isinstance(item, dict):
+            return
+        mid = str(item.get("name") or "").strip()
+        gen_img = (item.get("image") or {}).get("generatedImage")
+        if not isinstance(gen_img, dict):
+            return
+        current_url = str(gen_img.get("fifeUrl") or "").strip()
+        if current_url.startswith("https://flow-content.google/"):
+            return
+        if mid and hasattr(self, "get_media"):
+            for attempt in range(2):
+                try:
+                    media = await self.get_media(
+                        "",
+                        mid,
+                        google_cookies=google_cookies,
+                        token_id=token_id,
+                        project_id=project_id,
+                    )
+                    resolved = str(
+                        (((media or {}).get("image") or {}).get("generatedImage") or {}).get("fifeUrl")
+                        or ""
+                    ).strip()
+                    if resolved.startswith("https://flow-content.google/"):
+                        gen_img["fifeUrl"] = resolved
+                        return
+                    if resolved and self._is_fife_asb_url(resolved):
+                        current_url = resolved
+                    break
+                except Exception as exc:
+                    if attempt == 0 and ("code=[5]" in str(exc) or "NOT_FOUND" in str(exc).upper()):
+                        await asyncio.sleep(0.6)
+                        continue
+                    break
+        if current_url and self._is_fife_asb_url(current_url):
+            gen_img["fifeUrl"] = self._rewrite_fife_asb_url(current_url, option="s0")
+
     async def generate_image(self, *args, **kwargs):
         result, session_id, trace = await super().generate_image(*args, **kwargs)
+        if isinstance(result, dict):
+            media = result.get("media") or []
+            pending = [
+                self._resolve_public_image_item_url(
+                    item,
+                    google_cookies=kwargs.get("google_cookies"),
+                    token_id=kwargs.get("token_id"),
+                    project_id=kwargs.get("project_id"),
+                )
+                for item in media
+                if isinstance(item, dict)
+                and not str(((item.get("image") or {}).get("generatedImage") or {}).get("fifeUrl") or "").startswith(
+                    "https://flow-content.google/"
+                )
+            ]
+            if pending:
+                await asyncio.gather(*pending)
         opts = CURRENT_REQUEST_OPTIONS.get()
         if opts is not None and isinstance(result, dict):
             media = result.get("media") or []
@@ -1075,6 +1223,86 @@ class Flow2026ClientMixin:
 
 class Flow2026HandlerMixin:
     """Mixin over ``GenerationHandler`` supporting explicit video_mode, 360p, and media_ids."""
+
+    _NON_ACCOUNT_ERROR_MARKERS = (
+        "public_error_unsafe_",
+        "public_error_prominent_people",
+        "public_error_vertex_",
+        "public_error_sexual",
+        "public_error_minor",
+        "public_error_photoreal",
+        "public_error_ip_",
+        "public_error_danger",
+        "public_error_violence",
+        "public_error_reputational",
+        "public_error_audio_filtered",
+        "public_error_non_english_prompt",
+        "public_error_model_access_denied",
+        "returned no downloadable media",
+        "returned no generation operations",
+        "content safety filter",
+        "person safety filter",
+        "thinking_level=",
+        "requires a paid google flow account",
+    )
+
+    def _should_count_token_error(self, error: Exception) -> bool:
+        """Do not penalize or ban accounts on prompt safety filters, model access limits, or parser errors."""
+        parent_fn = getattr(super(), "_should_count_token_error", None)
+        if callable(parent_fn) and not parent_fn(error):
+            return False
+        error_text = str(error or "").strip().lower()
+        if error_text and any(marker in error_text for marker in self._NON_ACCOUNT_ERROR_MARKERS):
+            return False
+        return True
+
+    async def _download_authenticated_asb_to_cache(
+        self,
+        url: str,
+        *,
+        token: Any,
+        response_state: Optional[Dict[str, Any]],
+    ) -> Optional[str]:
+        """Fallback for cookie-gated ``flow.google.com/asb/...`` URLs when ``as29s`` is unavailable."""
+        if not Flow2026ClientMixin._is_fife_asb_url(url) or not getattr(self, "file_cache", None):
+            return None
+        from curl_cffi.requests import AsyncSession
+        from src.core.tls import tls_verify_param
+        from src.services.browser_cookie_utils import serialize_cookie_header_for_url
+
+        target_url = Flow2026ClientMixin._rewrite_fife_asb_url(url, option="s0")
+        cookie_header = serialize_cookie_header_for_url(
+            getattr(token, "google_cookies", None), target_url
+        )
+        if not cookie_header:
+            return None
+        headers = {
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Cookie": cookie_header,
+            "Referer": "https://flow.google.com/",
+        }
+        proxy_url = None
+        if hasattr(self.file_cache, "_resolve_download_proxy"):
+            proxy_url = await self.file_cache._resolve_download_proxy("image")
+        impersonate = (
+            self.flow_client._resolve_runtime_impersonate()
+            if getattr(self, "flow_client", None) and hasattr(self.flow_client, "_resolve_runtime_impersonate")
+            else "chrome120"
+        )
+        async with AsyncSession(trust_env=False) as session:
+            resp = await session.get(
+                target_url,
+                headers=headers,
+                proxy=proxy_url,
+                timeout=30,
+                impersonate=impersonate,
+                verify=tls_verify_param(),
+            )
+        if resp.status_code != 200 or not str(resp.headers.get("content-type") or "").startswith("image/"):
+            return None
+        encoded = base64.b64encode(resp.content).decode("ascii")
+        cached_filename = await self.file_cache.cache_base64_image(encoded, "")
+        return f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
 
     def _prepare_video_config_and_images(
         self,
@@ -1228,7 +1456,13 @@ class Flow2026HandlerMixin:
                 cached_filename = await self.file_cache.download_and_cache(image_url, "image")
                 return f"{self._get_base_url(response_state)}/tmp/{cached_filename}"
             except Exception:
-                return image_url
+                pass
+        if Flow2026ClientMixin._is_fife_asb_url(image_url):
+            cached = await self._download_authenticated_asb_to_cache(
+                image_url, token=token, response_state=response_state
+            )
+            if cached:
+                return cached
         return image_url
 
     @staticmethod
@@ -1349,12 +1583,29 @@ class Flow2026HandlerMixin:
                 **kwargs,
             ):
                 generated_media = (opts or {}).get("generated_media") or []
+                single_url = self._extract_single_image_url_from_chunk(chunk, stream)
+                if single_url and Flow2026ClientMixin._is_fife_asb_url(single_url) and len(generated_media) <= 1:
+                    cached = await self._download_authenticated_asb_to_cache(
+                        single_url, token=token, response_state=kwargs.get("response_state")
+                    )
+                    if cached:
+                        if opts is not None:
+                            opts["generated_images"] = [
+                                {"media_id": (generated_media[0].get("media_id") if generated_media else "")}
+                            ]
+                        chunk = chunk.replace(single_url, cached)
                 first_url = (
-                    self._extract_single_image_url_from_chunk(chunk, stream)
+                    single_url
                     if len(generated_media) > 1
                     else None
                 )
                 if first_url and len(generated_media) > 1:
+                    if Flow2026ClientMixin._is_fife_asb_url(first_url):
+                        cached_first = await self._download_authenticated_asb_to_cache(
+                            first_url, token=token, response_state=kwargs.get("response_state")
+                        )
+                        if cached_first:
+                            first_url = cached_first
                     all_urls = [first_url]
                     for extra_item in generated_media[1:]:
                         extra_url = await self._finalize_extra_batch_image(
