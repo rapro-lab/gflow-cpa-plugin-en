@@ -28,7 +28,7 @@ const context = vm.createContext({
     getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
     createElement: element
   },
-  window: { location, localStorage: storage, addEventListener(name, fn) { events.set(name, fn); } },
+  window: { location, localStorage: storage, history: { replaceState(_s, _t, u) { location.search = ''; location.pathname = String(u).split('?')[0]; } }, addEventListener(name, fn) { events.set(name, fn); } },
   navigator: { userAgent: 'synthetic-agent', clipboard: { async writeText(value) {
     if (clipboardDenied) throw new Error('clipboard denied'); copiedConfig = value;
   } } },
@@ -51,8 +51,9 @@ const context = vm.createContext({
       return {status:200,ok:true,json:() => new Promise((resolve,reject) => opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), {name:'AbortError'}))))};
     }
     const data = path.endsWith('/status')
-      ? { total_tokens: 0, active_tokens: 0, total_credits: 0, version: '3.12.0', python: '/plugin/gflow-data/runtime/gflow-worker' }
-      : path.endsWith('/tokens') ? { tokens: [], total: 0 }
+      ? { plugin_version: '0.2.0', total_tokens: 2, enabled_tokens: 1, verified_tokens: 1, cached_credits: 400, total_credits: 400, version: '3.12.0', python: '/plugin/gflow-data/runtime/gflow-worker' }
+      : path.endsWith('/tokens') ? { tokens: [{ id: 1, email: 'rob***k01@gmail.com', credits: 200, is_active: true }, { id: 2, email: 'rob***adx@gmail.com', credits: 200, is_active: false }], total: 2 }
+      : path.endsWith('/refresh') ? { success: true, credits: 250 }
       : path.endsWith('/models') ? { models: [] }
       : status === 500 ? { error: { message: 'config temporarily unavailable' } } : {};
     return { status, ok: status === 200, json: async () => data };
@@ -163,6 +164,43 @@ const el = id => context.document.getElementById(id);
   await assert.rejects(context.apiRequest('/v0/management/plugins/gflow/api/status'));
   assert.equal(requests.length, beforeClose);
   console.log('PASS closing the page clears in-memory credentials');
+
+  el('header-mgmt-key').value = 'test-management-secret';
+  await context.connectFromHeader();
+  assert.equal(el('header-mgmt-key').value, '');
+  assert.equal(el('key-status-badge').textContent, 'Key Connected');
+  assert.equal(el('mcp-mgmt-badge').textContent, 'Key Connected');
+  assert.equal(savedLogin, '');
+  console.log('PASS header management key bar connects without persisting to localStorage');
+
+  el('mcp-api-key-input').value = 'cpa-client-secret';
+  el('mcp-include-mgmt-key').checked = true;
+  context.renderMcpConfig();
+  assert.ok(!el('mcp-json-preview').textContent.includes('test-management-secret'));
+  assert.ok(!el('mcp-json-preview').textContent.includes('cpa-client-secret'));
+  await context.copyMcpConfig('mcpServers');
+  const mcpDoc = JSON.parse(copiedConfig);
+  assert.equal(mcpDoc.mcpServers.gflow.env.EASYCPA_MANAGEMENT_KEY, 'test-management-secret');
+  assert.equal(mcpDoc.mcpServers.gflow.env.GFLOW_CPA_API_KEY, 'cpa-client-secret');
+  await context.copyMcpConfig('easycpa');
+  const easycpaDoc = JSON.parse(copiedConfig);
+  assert.equal(easycpaDoc.id, 'mcp-gflow');
+  assert.equal(easycpaDoc.env.EASYCPA_MANAGEMENT_KEY, 'test-management-secret');
+  console.log('PASS MCP config masks preview and copies stdio/EasyCPA JSON safely');
+
+  const beforeRefreshAll = requests.length;
+  await context.refreshAllCredits();
+  const refreshPosts = requests.slice(beforeRefreshAll).filter(r => r.path.endsWith('/refresh') && r.opts.method === 'POST');
+  assert.equal(refreshPosts.length, 2);
+  console.log('PASS refreshAllCredits refreshes every loaded account');
+
+  context.disconnectManagement();
+  assert.equal(el('key-status-badge').textContent, 'Key Missing');
+  location.search = '?key=test-management-secret';
+  await context.initializeManagement();
+  assert.equal(location.search, '');
+  assert.equal(el('key-status-badge').textContent, 'Key Connected');
+  console.log('PASS disconnect clears key and query ?key= connects and cleans URL');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
@@ -180,7 +218,7 @@ class ManagementUITest(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("PASS "), 13, result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 17, result.stdout)
         print(result.stdout, end="")
 
 

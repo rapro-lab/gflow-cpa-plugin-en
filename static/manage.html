@@ -55,13 +55,15 @@
     }
     .header {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
       margin-bottom: 24px;
       padding-bottom: 16px;
       border-bottom: 1px solid var(--border);
     }
-    .header-title { display: flex; align-items: center; gap: 12px; }
+    .header-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .header-title h1 { font-size: 20px; font-weight: 700; color: var(--text); }
     .header-badge {
       font-size: 12px;
@@ -71,8 +73,8 @@
       border-radius: 4px;
       font-weight: 600;
     }
-    .header-actions { display: flex; gap: 10px; align-items: center; }
-    .mgmt-key-wrap { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+    .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .mgmt-key-wrap { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
     .mgmt-key-input {
       padding: 6px 10px;
       border: 1px solid var(--border);
@@ -80,9 +82,39 @@
       background: var(--card-bg);
       color: var(--text);
       font-size: 12px;
-      width: 150px;
+      width: 210px;
     }
-    .tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+    .mgmt-key-input:focus {
+      outline: 2px solid var(--primary);
+      outline-offset: 1px;
+      border-color: var(--primary);
+    }
+    .mcp-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .mcp-kv {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+    }
+    .mcp-kv-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .mcp-kv-value {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
     .tab-btn {
       padding: 8px 18px;
       border: 1px solid var(--border);
@@ -246,9 +278,16 @@
     <div class="header-title">
       <h1>GFlow Console</h1>
       <span class="header-badge" id="plugin-version">Loading</span>
+      <span id="mcp-header-badge" class="badge badge-success" style="cursor:pointer;" onclick="switchTab('mcp', document.getElementById('tab-btn-mcp'))" title="Click to view MCP configuration and agent setup">MCP: mcp-gflow</span>
       <span style="font-size:12px; color:var(--text-muted);">CLIProxyAPI plugin</span>
     </div>
     <div class="header-actions">
+      <span id="key-status-badge" class="badge badge-warning">Key Missing</span>
+      <div class="mgmt-key-wrap">
+        <input id="header-mgmt-key" type="password" class="mgmt-key-input" autocomplete="off" placeholder="Enter CPA management key" aria-label="CPA management key" onkeydown="if(event.key==='Enter') connectFromHeader()" />
+        <button id="header-connect-btn" class="btn btn-primary btn-sm" type="button" onclick="connectFromHeader()">Connect</button>
+        <button id="header-clear-btn" class="btn btn-secondary btn-sm" type="button" onclick="disconnectManagement()" style="display:none;">Clear</button>
+      </div>
       <button id="refresh-button" class="btn btn-secondary btn-sm" onclick="refreshManagement()">Refresh status</button>
     </div>
   </header>
@@ -256,9 +295,10 @@
   <p id="connection-status" class="form-desc" role="status" aria-live="polite" style="margin-bottom:16px;">Connecting to the plugin management API…</p>
 
   <nav class="tabs">
-    <button class="tab-btn active" onclick="switchTab('accounts')">Account management</button>
-    <button class="tab-btn" onclick="switchTab('settings')">Settings</button>
-    <button class="tab-btn" onclick="switchTab('models')">Models and endpoints</button>
+    <button class="tab-btn active" id="tab-btn-accounts" onclick="switchTab('accounts', this)">Account management</button>
+    <button class="tab-btn" id="tab-btn-settings" onclick="switchTab('settings', this)">Settings</button>
+    <button class="tab-btn" id="tab-btn-models" onclick="switchTab('models', this)">Models and endpoints</button>
+    <button class="tab-btn" id="tab-btn-mcp" onclick="switchTab('mcp', this)">MCP &amp; Agent</button>
   </nav>
 
   <!-- 1. ACCOUNTS TAB -->
@@ -289,7 +329,8 @@
     <div class="panel">
       <div class="panel-header">
         <div class="panel-title">Account list</div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-secondary" id="refresh-all-credits-button" onclick="refreshAllCredits()" disabled>Refresh all credits</button>
           <button class="btn btn-primary" id="add-token-button" onclick="openAddTokenModal()" disabled>+ Add account</button>
         </div>
       </div>
@@ -439,6 +480,63 @@
     </div>
   </main>
 
+  <!-- 4. MCP & AGENT TAB -->
+  <main id="tab-mcp" style="display:none;">
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">MCP Server &amp; Agent Credentials</div>
+          <p class="form-desc">Configure <code>mcp-gflow</code> so AI agents can generate media, inspect accounts, refresh credits, and recover expired sessions.</p>
+        </div>
+        <span id="mcp-mgmt-badge" class="badge badge-warning">Key Missing</span>
+      </div>
+
+      <div class="mcp-grid">
+        <div class="mcp-kv">
+          <div class="mcp-kv-label">Console Management Key</div>
+          <div class="mcp-kv-value" id="mcp-mgmt-state">Not connected — enter your CPA Management Key in the top bar.</div>
+        </div>
+        <div class="mcp-kv">
+          <div class="mcp-kv-label">EasyCPA Base URL</div>
+          <div class="mcp-kv-value" id="mcp-base-url">http://127.0.0.1:8317</div>
+        </div>
+        <div class="mcp-kv">
+          <div class="mcp-kv-label">MCP Streamable HTTP (optional)</div>
+          <div class="mcp-kv-value" id="mcp-http-url">http://127.0.0.1:8765/mcp</div>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="mcp-api-key-input">EasyCPA API Key for generated JSON (<code>GFLOW_CPA_API_KEY</code>, optional)</label>
+        <input type="password" id="mcp-api-key-input" class="form-input" autocomplete="off" placeholder="Optional: your CPA client API key (sk-...)" oninput="renderMcpConfig()" />
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-top:10px; cursor:pointer;">
+          <input type="checkbox" id="mcp-include-mgmt-key" checked onchange="renderMcpConfig()" />
+          Include active CPA Management Key (<code>EASYCPA_MANAGEMENT_KEY</code>) when copying JSON so the agent can run <code>gflow_accounts_list</code> and <code>gflow_refresh_credits</code>
+        </label>
+        <div class="form-desc">Keys entered here stay only in this page's memory and are never written to browser storage.</div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+        <button class="btn btn-primary btn-sm" type="button" onclick="copyMcpConfig('mcpServers')">Copy MCP JSON (stdio)</button>
+        <button class="btn btn-secondary btn-sm" type="button" onclick="copyMcpConfig('easycpa')">Copy EasyCPA mcp-servers.json entry</button>
+        <button class="btn btn-secondary btn-sm" type="button" onclick="copyMcpHttpCommand()">Copy Streamable HTTP command</button>
+      </div>
+
+      <pre><code id="mcp-json-preview"></code></pre>
+
+      <div style="margin-top:18px;">
+        <h4 style="font-size:14px; margin-bottom:8px;">Agent management tools in <code>mcp-gflow</code></h4>
+        <p class="form-desc" style="margin-bottom:8px;">When <code>EASYCPA_MANAGEMENT_KEY</code> is configured in <code>mcp-gflow</code>, the agent can manage accounts directly:</p>
+        <ul class="form-desc" style="padding-left:20px; line-height:1.8;">
+          <li><code>gflow_status</code> — checks CPA connectivity, models, workspace capabilities, and account/credit totals when management key is present.</li>
+          <li><code>gflow_accounts_list</code> — lists all GFlow accounts, cached credits, tiers, and health state.</li>
+          <li><code>gflow_refresh_credits</code> — refreshes live credits for one or all accounts (optionally re-enabling valid accounts with <code>auto_enable=true</code>).</li>
+          <li><code>gflow_set_account_enabled</code> — enables or disables a GFlow account by ID.</li>
+        </ul>
+      </div>
+    </div>
+  </main>
+
   <!-- ADD TOKEN MODAL -->
   <div id="add-modal" class="modal-overlay" style="display:none;">
     <div class="modal-content">
@@ -519,9 +617,34 @@
 
   <script>
     let allModels = [];
+    let lastTokens = [];
 
     let managementKey = '';
     let configLoaded = false;
+    let keyStatusMode = 'missing';
+
+    function updateKeyUi() {
+      const badge = document.getElementById('key-status-badge');
+      const mcpBadge = document.getElementById('mcp-mgmt-badge');
+      const stateLabel = keyStatusMode === 'connected'
+        ? { text: 'Key Connected', cls: 'badge badge-success' }
+        : keyStatusMode === 'error'
+          ? { text: 'Auth Failed', cls: 'badge badge-danger' }
+          : { text: 'Key Missing', cls: 'badge badge-warning' };
+      badge.textContent = stateLabel.text;
+      badge.className = stateLabel.cls;
+      mcpBadge.textContent = stateLabel.text;
+      mcpBadge.className = stateLabel.cls;
+
+      const headerInput = document.getElementById('header-mgmt-key');
+      headerInput.placeholder = managementKey ? 'Connected (in memory)' : 'Enter CPA management key';
+      document.getElementById('header-clear-btn').style.display = managementKey ? 'inline-flex' : 'none';
+      document.getElementById('mcp-mgmt-state').textContent = managementKey
+        ? 'Connected in memory — ready to include in MCP JSON config.'
+        : 'Not connected — enter your CPA Management Key in the top bar.';
+      document.getElementById('mcp-base-url').textContent = window.location.origin;
+      renderMcpConfig();
+    }
 
     function tableMessage(id, columns, title, message) {
       const row = document.createElement('tr');
@@ -548,8 +671,11 @@
       clearInterval(autoRefresh);
       autoRefresh = null;
       managementKey = '';
+      lastTokens = [];
       configLoaded = false;
+      keyStatusMode = isError ? 'error' : 'missing';
       document.getElementById('refresh-button').disabled = false;
+      document.getElementById('refresh-all-credits-button').disabled = true;
       document.getElementById('add-token-button').disabled = true;
       document.getElementById('save-settings-button').disabled = true;
       for (const id of ['stat-total-tokens', 'stat-active-tokens', 'stat-total-credits']) {
@@ -563,6 +689,7 @@
       document.getElementById('cfg-yescaptcha-key').value = '';
       document.getElementById('plugin-version').textContent = 'Not connected';
       connectionMessage(message, isError);
+      updateKeyUi();
     }
 
     function decodeHostLogin(raw) {
@@ -590,25 +717,65 @@
       return '';
     }
 
-    async function connectManagement() {
-      const field = document.getElementById('connection-key');
-      const key = field.value.trim();
-      field.value = '';
+    function urlQueryManagementKey() {
+      try {
+        const rawHref = window.location.href || (window.location.origin + window.location.pathname + (window.location.search || ''));
+        const parsed = new URL(rawHref);
+        const candidate = parsed.searchParams.get('key') || parsed.searchParams.get('management_key') || '';
+        if (candidate && candidate.trim()) {
+          if (window.history && typeof window.history.replaceState === 'function') {
+            parsed.searchParams.delete('key');
+            parsed.searchParams.delete('management_key');
+            window.history.replaceState({}, '', parsed.pathname + (parsed.search || ''));
+          }
+          const trimmed = candidate.trim();
+          if (trimmed.length <= 512 && !/[\x00-\x1f\x7f]/.test(trimmed)) return trimmed;
+        }
+      } catch (_) {}
+      return '';
+    }
+
+    async function connectWithKey(rawKey) {
+      const key = String(rawKey || '').trim();
       resetConnection();
       if (!key || key.length > 512 || /[\x00-\x1f\x7f]/.test(key)) {
         connectionMessage('Enter a valid management center key.', true);
         return;
       }
       managementKey = key;
+      updateKeyUi();
       await loadAll();
+    }
+
+    async function connectManagement() {
+      const field = document.getElementById('connection-key');
+      const key = field.value.trim();
+      field.value = '';
+      await connectWithKey(key);
+    }
+
+    async function connectFromHeader() {
+      const field = document.getElementById('header-mgmt-key');
+      const key = field.value.trim();
+      field.value = '';
+      await connectWithKey(key);
+    }
+
+    function disconnectManagement() {
+      document.getElementById('header-mgmt-key').value = '';
+      document.getElementById('connection-key').value = '';
+      document.getElementById('mcp-api-key-input').value = '';
+      resetConnection('Disconnected. Enter your CPA management key above or sign in to the management center.', false);
+      document.getElementById('connection-setup').hidden = false;
     }
 
     async function initializeManagement() {
       resetConnection();
-      managementKey = savedManagementKey();
+      managementKey = urlQueryManagementKey() || savedManagementKey();
       document.getElementById('connection-setup').hidden = Boolean(managementKey);
+      updateKeyUi();
       if (!managementKey) {
-        connectionMessage('Sign in to the management center in the same browser and keep the session, or expand "Connect to management center manually".', true);
+        connectionMessage('Sign in to the management center in the same browser, or enter your CPA management key in the top bar.', true);
         return;
       }
       await loadAll();
@@ -676,17 +843,23 @@
       setTimeout(() => { t.style.display = 'none'; }, 3500);
     }
 
-    function switchTab(name) {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      event.target.classList.add('active');
+    function switchTab(name, triggerEl) {
+      if (typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      }
+      const btn = triggerEl || document.getElementById('tab-btn-' + name);
+      if (btn && btn.classList) btn.classList.add('active');
       document.getElementById('tab-accounts').style.display = name === 'accounts' ? 'block' : 'none';
       document.getElementById('tab-settings').style.display = name === 'settings' ? 'block' : 'none';
       document.getElementById('tab-models').style.display = name === 'models' ? 'block' : 'none';
+      document.getElementById('tab-mcp').style.display = name === 'mcp' ? 'block' : 'none';
+      if (name === 'mcp') renderMcpConfig();
     }
 
     async function loadStatus() {
       try {
         const res = await apiRequest('/v0/management/plugins/gflow/api/status');
+        keyStatusMode = 'connected';
         document.getElementById('plugin-version').textContent = res.plugin_version ? 'v' + res.plugin_version : 'unknown version';
         document.getElementById('stat-total-tokens').textContent = res.total_tokens ?? 0;
         document.getElementById('stat-active-tokens').textContent = res.verified_tokens ?? '-';
@@ -695,8 +868,11 @@
         document.getElementById('stat-python-ver').textContent = 'Python ' + (res.version || 'ready');
         document.getElementById('stat-python-path').textContent = res.python || '-';
         document.getElementById('refresh-button').disabled = false;
+        document.getElementById('refresh-all-credits-button').disabled = false;
         document.getElementById('add-token-button').disabled = false;
-        connectionMessage('Connected automatically; the Python backend responded. Check the account login checks and generation results in the status below.');
+        document.getElementById('connection-setup').hidden = true;
+        updateKeyUi();
+        connectionMessage('Connected; the Python backend responded. Check the account login checks and generation results in the status below.');
         return true;
       } catch (e) {
         if (e.code === 'connection_changed') return false;
@@ -742,6 +918,7 @@
       try {
         const res = await apiRequest('/v0/management/plugins/gflow/api/tokens');
         const tokens = res.tokens || [];
+        lastTokens = tokens;
         if (tokens.length === 0) {
           tbody.innerHTML = '<tr><td colspan="7" class="empty-state"><h3>No GFlow accounts yet</h3><p>Click "Add account" above to import Google Flow Cookies you are entitled to use; actual generation requires available quota and CAPTCHA configuration.</p></td></tr>';
           return;
@@ -945,6 +1122,70 @@
       }
     }
 
+    function buildMcpEntry(includeSecrets) {
+      const apiKeyRaw = (document.getElementById('mcp-api-key-input').value || '').trim();
+      const includeMgmt = Boolean(document.getElementById('mcp-include-mgmt-key').checked);
+      const env = {
+        GFLOW_CPA_BASE_URL: window.location.origin,
+        GFLOW_CPA_API_KEY: includeSecrets ? (apiKeyRaw || 'your-cpa-api-key') : (apiKeyRaw ? '••••••' : 'your-cpa-api-key')
+      };
+      if (includeMgmt) {
+        env.EASYCPA_MANAGEMENT_KEY = includeSecrets
+          ? (managementKey || 'your-cpa-management-key')
+          : (managementKey ? '••••••' : 'your-cpa-management-key');
+      }
+      return {
+        command: 'python',
+        args: ['-m', 'mcp_gflow.server', '--transport', 'stdio'],
+        env
+      };
+    }
+
+    function renderMcpConfig() {
+      const preview = document.getElementById('mcp-json-preview');
+      if (!preview) return;
+      const doc = { mcpServers: { gflow: buildMcpEntry(false) } };
+      preview.textContent = JSON.stringify(doc, null, 2);
+    }
+
+    async function copyMcpConfig(format) {
+      const includeMgmt = Boolean(document.getElementById('mcp-include-mgmt-key').checked);
+      if (includeMgmt && !managementKey) {
+        showToast('Connect with your CPA Management Key in the top bar first (or uncheck EASYCPA_MANAGEMENT_KEY).', 'error');
+        return;
+      }
+      const entry = buildMcpEntry(true);
+      const payload = format === 'easycpa'
+        ? {
+            id: 'mcp-gflow',
+            name: 'gflow',
+            transport: 'stdio',
+            command: entry.command,
+            args: entry.args,
+            env: entry.env,
+            enabled: true
+          }
+        : { mcpServers: { gflow: entry } };
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+        showToast(includeMgmt
+          ? 'MCP config copied (includes EASYCPA_MANAGEMENT_KEY — keep private).'
+          : 'MCP config copied.');
+      } catch (_) {
+        showToast('The browser blocked clipboard access. Allow clipboard permission and try again.', 'error');
+      }
+    }
+
+    async function copyMcpHttpCommand() {
+      const cmd = 'python -m mcp_gflow.server --transport streamable-http --host 127.0.0.1 --port 8765';
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast('Copied Streamable HTTP command (' + cmd + ').');
+      } catch (_) {
+        showToast('Clipboard blocked; command: ' + cmd, 'error');
+      }
+    }
+
     async function refreshCredits(id) {
       try {
         await apiRequest('/v0/management/plugins/gflow/api/refresh', 'POST', { token_id: id });
@@ -953,6 +1194,40 @@
       } catch (e) {
         showToast(e.message, 'error');
         loadAll();
+      }
+    }
+
+    async function refreshAllCredits() {
+      if (!managementKey) return showToast('Connect with your CPA management key first.', 'error');
+      const btn = document.getElementById('refresh-all-credits-button');
+      if (!lastTokens.length) {
+        await loadTokens();
+      }
+      if (!lastTokens.length) {
+        showToast('No GFlow accounts to refresh.', 'error');
+        return;
+      }
+      btn.disabled = true;
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        for (let i = 0; i < lastTokens.length; i++) {
+          btn.textContent = 'Refreshing (' + (i + 1) + '/' + lastTokens.length + ')…';
+          try {
+            await apiRequest('/v0/management/plugins/gflow/api/refresh', 'POST', { token_id: lastTokens[i].id });
+            okCount += 1;
+          } catch (e) {
+            failCount += 1;
+            if (e.status === 401 || e.status === 403) {
+              if (!managementKey) break;
+            }
+          }
+        }
+        showToast('Refreshed ' + okCount + '/' + lastTokens.length + ' account(s)' + (failCount ? ' (' + failCount + ' failed)' : '.'), failCount > 0 && okCount === 0 ? 'error' : 'success');
+        if (managementKey) await loadAll();
+      } finally {
+        btn.disabled = !managementKey;
+        btn.textContent = 'Refresh all credits';
       }
     }
 
