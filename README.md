@@ -101,6 +101,17 @@ Extension cookie scope, sync authentication, account create/update, duplicate ta
 
 The model adapter code embedded in GFlow is based on [TheSmallHanCat/flow2api](https://github.com/TheSmallHanCat/flow2api), keeping its MIT notice. The GFlow login helper is an independent implementation and does not copy third-party browser extension source that carries no license declaration.
 
+## MCP server (`mcp-gflow`)
+
+The dedicated MCP server for GFlow lives in [`mcp-gflow/`](mcp-gflow/README.md) (not bundled into the plugin DLL):
+
+```bash
+pip install -e ./mcp-gflow
+mcp-gflow --transport stdio
+```
+
+Open **GFlow Console → MCP & Agent** to copy a ready-to-use `mcpServers` or EasyCPA `mcp-servers.json` configuration (including `EASYCPA_MANAGEMENT_KEY` for `gflow_accounts_list`, `gflow_refresh_credits`, and `gflow_set_account_enabled`).
+
 
 ### Generation lifecycle repair
 

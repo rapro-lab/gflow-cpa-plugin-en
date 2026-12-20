@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-gflow"
+version = "0.1.0"
+description = "MCP server for Google Flow via EasyCPA (gflow plugin v0.2.0+): Omni 1.2/1.1 Flash, Veo 3.1 Lite, Nano Banana, upscalers, async job queue, C2PA-preserving downloads, and ffmpeg QA frames."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.0.0",
+  "httpx>=0.27.0",
+]
+
+[project.scripts]
+mcp-gflow = "mcp_gflow.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

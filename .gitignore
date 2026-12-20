@@ -19,3 +19,4 @@ logs.txt
 .venv/
 build/
 python/tmp/
+*.egg-info/
