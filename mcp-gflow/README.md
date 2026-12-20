@@ -29,3 +29,7 @@ mcp-gflow --transport stdio
 # or HTTP endpoint for Orca bots:
 mcp-gflow --transport streamable-http --host 127.0.0.1 --port 8765
 ```
+
+## Agent Skill
+
+A reusable agent skill documenting model limits, `bound_project_id` media reuse, async video polling, upscaling, visual QA, and credit recovery is included at [`skills/gflow-mcp/SKILL.md`](skills/gflow-mcp/SKILL.md).
