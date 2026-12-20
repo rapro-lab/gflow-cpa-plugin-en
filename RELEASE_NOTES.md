@@ -1,4 +1,31 @@
-# GFlow v0.1.21
+# GFlow v0.2.1
+
+Consolidates all `v0.2.x` Google Flow model, session reliability, and management console enhancements since `v0.1.21`.
+
+## Highlights
+
+- **Management Key bar, Refresh All, and MCP & Agent tab (`manage.html`):**
+  - Visible top-right CPA Management Key bar (`Key Missing` / `Key Connected` / `Auth Failed`), `?key=` / `?management_key=` query bootstrap, and in-memory-only credential handling (`localStorage` is never written).
+  - **"Refresh all credits"** button in Account management.
+  - **`MCP: mcp-gflow`** header badge and **MCP & Agent** tab with masked live preview and one-click JSON copy (`mcpServers` stdio, EasyCPA `mcp-servers.json`, and Streamable HTTP command) including `EASYCPA_MANAGEMENT_KEY`.
+- **Image models & adapters:**
+  - **Nano Banana 3 (`gflow-nano-banana-3`)** and **Nano Banana 2.1 (`gflow-nano-banana-2.1`)**: 14 aspect ratios, `thinking_level` (`low|medium|high` on NB3; `minimal|low|medium|high` on NB2.1), native `1K`/`2K`, and batch output `count` (`1..4`).
+  - Handles `ogiZ0b` `/asb/` FIFE media URLs via `as29s` and prevents transient RPC misses from prematurely banning accounts.
+  - Decodes `nzlxg` paygate tiers accurately and prefers paid/Pro accounts for Nano Banana 3.
+- **Video generation, upscaling & caching:**
+  - **Omni 1.2 Flash (`gflow-omni-1.2-flash`)** (`3–15s`, `360p`/`720p`, `text`/`frames`/`elements`, up to 10 references), plus `gflow-omni-1.1-flash` and `gflow-veo-3.1-lite`.
+  - Fixed native upscalers (`gflow-upscale-360p-to-720p`, `gflow-upscale-1080p`, `gflow-upscale-4k`), project/owner binding across bound and unbound upscale requests, and persistent per-project `uploaded_media` cache.
+- **Session recovery & account privacy:**
+  - Proactive protocol token refresh (45m interval, early refresh <= 30m before expiry), browser extension startup sync, and automatic re-enable on valid `session_expired` re-sync.
+  - Masked account emails now keep the first 3 and last 3 local-part characters (`rob***k01@gmail.com`).
+
+## Windows install
+
+Download `gflow_0.2.1_windows_amd64.zip` and extract `gflow.dll`. Disable GFlow (or quit EasyCLIProxyAPI), replace the plugin binary keeping `gflow-data`, then re-enable/open EasyCLIProxyAPI.
+
+---
+
+## Previous release: v0.1.21
 
 Security hardening, full English localization and a smaller, cheaper CI. The model catalog, auto-dispatch, project binding and the host protocol are unchanged.
 
